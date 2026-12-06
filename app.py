@@ -162,12 +162,8 @@ def unlocked() -> bool:
     return False
 
 
-def with_pages(text: str, items: dict[str, Item]) -> str:
-    def page_badge(match: re.Match) -> str:
-        item = items.get(match.group(1))
-        return f" :green-badge[Dữ liệu · SGK tr. {item.page}]" if item and item.page else ""
-
-    return FROM_IMAGE.sub(" :gray-badge[đọc từ hình]", CITATION.sub(page_badge, text))
+def clean_answer(text: str) -> str:
+    return FROM_IMAGE.sub(" :gray-badge[đọc từ hình]", CITATION.sub("", text))
 
 
 def empty_state() -> None:
@@ -188,7 +184,7 @@ def render_answer(answer: Answer, items: dict[str, Item]) -> None:
     if answer.route is Route.PRESET:
         st.markdown('<span class="badge fast">⚡ Trả lời nhanh · khớp câu hỏi trong SGK</span>', unsafe_allow_html=True)
         st.markdown(
-            f'<div class="matched"><div class="meta">📘 Trang {item.page} · {html.escape(item.topic)}</div>{html.escape(item.question)}</div>',
+            f'<div class="matched"><div class="meta">📘 {html.escape(item.topic)}</div>{html.escape(item.question)}</div>',
             unsafe_allow_html=True,
         )
         st.markdown(answer.text.replace("\n", "  \n"))
@@ -198,7 +194,7 @@ def render_answer(answer: Answer, items: dict[str, Item]) -> None:
                 st.markdown(item.hint.replace("\n", "  \n"))
     else:
         st.markdown('<span class="badge deep">🧠 Giải thích từ tài liệu SGK</span>', unsafe_allow_html=True)
-        st.markdown(with_pages(answer.text, items))
+        st.markdown(clean_answer(answer.text))
 
     with st.expander("📚 Nguồn trong SGK"):
         seen: set[str] = set()
@@ -207,7 +203,7 @@ def render_answer(answer: Answer, items: dict[str, Item]) -> None:
             if hit.item_id in seen:
                 continue
             seen.add(hit.item_id)
-            st.markdown(f"**Trang {source.page}** · {source.topic}")
+            st.markdown(f"**{source.topic}**")
             st.caption(hit.text)
     st.caption(f"⏱ {answer.timings['total']:.1f} giây")
 
