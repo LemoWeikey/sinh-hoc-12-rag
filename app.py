@@ -15,6 +15,7 @@ from rag.sheet import Item
 st.set_page_config(page_title="Sinh học 12 · Hỏi qua hình", page_icon="🧬", layout="wide")
 
 CITATION = re.compile(r"\s*\[(r\d{4})\]")
+FROM_IMAGE = re.compile(r"\s*\(đọc từ hình\)")
 
 CSS = """
 <style>
@@ -164,9 +165,9 @@ def unlocked() -> bool:
 def with_pages(text: str, items: dict[str, Item]) -> str:
     def page_badge(match: re.Match) -> str:
         item = items.get(match.group(1))
-        return f" :green-badge[SGK tr. {item.page}]" if item and item.page else ""
+        return f" :green-badge[Dữ liệu · SGK tr. {item.page}]" if item and item.page else ""
 
-    return CITATION.sub(page_badge, text)
+    return FROM_IMAGE.sub(" :gray-badge[đọc từ hình]", CITATION.sub(page_badge, text))
 
 
 def empty_state() -> None:

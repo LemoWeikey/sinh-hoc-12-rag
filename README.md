@@ -37,7 +37,7 @@ App chạy chỉ cần `data/index/` (đã commit), không cần ảnh gốc.
    gh repo create sinh-hoc-12-rag --private --source=. --push
    ```
 2. Vào https://share.streamlit.io, đăng nhập bằng GitHub, bấm **Create app** rồi chọn **Deploy a public app from GitHub**.
-3. Chọn repo `sinh-hoc-12-rag`, nhánh `main`, file `app.py`. Mở **Advanced settings**, chọn Python **3.12**, và dán vào ô Secrets:
+3. Chọn repo `sinh-hoc-12-rag`, nhánh `master`, file `app.py`. Mở **Advanced settings**, chọn Python **3.12**, và dán vào ô Secrets:
    ```toml
    OPENAI_API_KEY = "sk-..."
    APP_PASSWORD = "mat-khau-ban-chon"
