@@ -1,0 +1,1 @@
+{"models": {"caption": "gpt-5.4-mini", "embed": "text-embedding-3-large", "dino": "facebook/dinov2-small"}, "counts": {"items": 175, "images": 174, "questions": 173, "chunks": 310}, "built_at": "2026-12-06T18:24:49+00:00", "xlsx_sha256": "aa264f422045b332356fafbd4613c8bf5a952065b2ab0b331048f19d0afdd8dc"}

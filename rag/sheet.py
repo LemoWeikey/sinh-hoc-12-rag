@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+import re
+import sys
+from dataclasses import dataclass
+from typing import Literal
+
+import openpyxl
+
+MAX_CHUNK_CHARS = 700
+MAX_LINE_CHARS = 900
+SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+
+COL_TOPIC = "Chủ đề"
+COL_PAGE = "Trang hoặc URL nguồn"
+COL_IMAGE = "Thư mục ảnh trên Drive"
+COL_QUESTION = "Câu hỏi"
+COL_EXPLANATION = "Giải thích"
+COL_HINT = "Tri thức gợi ý"
+REQUIRED_COLUMNS = (COL_TOPIC, COL_PAGE, COL_IMAGE, COL_QUESTION, COL_EXPLANATION, COL_HINT)
+FIRST_DATA_ROW = 3
+
+
+@dataclass(frozen=True)
+class Item:
+    id: str
+    image: str
+    topic: str
+    page: str
+    question: str | None
+    explanation: str
+    hint: str | None
+
+
+@dataclass(frozen=True)
+class Chunk:
+    id: str
+    item_id: str
+    kind: Literal["explanation", "hint"]
+    text: str
+
+
+def _text(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _page(value: object) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return _text(value) or ""
+
+
+def _header_columns(ws) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for row in ws.iter_rows(min_row=1, max_row=FIRST_DATA_ROW - 1):
+        for cell in row:
+            text = _text(cell.value)
+            if text in REQUIRED_COLUMNS:
+                found.setdefault(text, cell.column - 1)
+    missing = [name for name in REQUIRED_COLUMNS if name not in found]
+    if missing:
+        raise ValueError(f"Thiếu cột trong sheet: {missing}")
+    return found
+
+
+def load_items(xlsx_path, sheet_name: str = "Lop 12") -> list[Item]:
+    wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+    try:
+        ws = wb[sheet_name]
+        cols = _header_columns(ws)
+        items: list[Item] = []
+        for excel_row, row in enumerate(ws.iter_rows(min_row=FIRST_DATA_ROW, values_only=True), FIRST_DATA_ROW):
+            def get(name: str) -> object:
+                idx = cols[name]
+                return row[idx] if idx < len(row) else None
+
+            image, explanation = _text(get(COL_IMAGE)), _text(get(COL_EXPLANATION))
+            if image is None and explanation is None:
+                continue
+            if image is None or explanation is None:
+                print(f"Bỏ qua dòng {excel_row}: thiếu tên ảnh hoặc phần giải thích (đang nhập dở?).", file=sys.stderr)
+                continue
+            items.append(
+                Item(
+                    id=f"r{excel_row:04d}",
+                    image=image,
+                    topic=_text(get(COL_TOPIC)) or "",
+                    page=_page(get(COL_PAGE)),
+                    question=_text(get(COL_QUESTION)),
+                    explanation=explanation,
+                    hint=_text(get(COL_HINT)),
+                )
+            )
+        return items
+    finally:
+        wb.close()
+
+
+def _pieces(body: str) -> list[tuple[str, str]]:
+    pieces: list[tuple[str, str]] = []
+    for raw in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = re.sub(r"[ \t ]+", " ", raw).strip()
+        if not line:
+            continue
+        parts = SENTENCE_END.split(line) if len(line) > MAX_LINE_CHARS else [line]
+        pieces.extend((part, " " if k else "\n") for k, part in enumerate(parts))
+    return pieces
+
+
+def _pack(pieces: list[tuple[str, str]]) -> list[str]:
+    chunks: list[str] = []
+    current = ""
+    for text, sep in pieces:
+        if current and len(current) + len(sep) + len(text) > MAX_CHUNK_CHARS:
+            chunks.append(current)
+            current = text
+        else:
+            current = f"{current}{sep}{text}" if current else text
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def chunk_text(body: str) -> list[str]:
+    return _pack(_pieces(body))
+
+
+def chunk_items(items: list[Item]) -> list[Chunk]:
+    chunks: list[Chunk] = []
+    for item in items:
+        prefix = f"[{item.topic}] " if item.topic else ""
+        for kind, tag, body in (("explanation", "e", item.explanation), ("hint", "h", item.hint)):
+            if body is None:
+                continue
+            for k, piece in enumerate(chunk_text(body)):
+                chunks.append(Chunk(id=f"{item.id}#{tag}{k}", item_id=item.id, kind=kind, text=prefix + piece))
+    return chunks

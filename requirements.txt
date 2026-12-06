@@ -1,0 +1,11 @@
+--find-links https://download.pytorch.org/whl/torch/
+openai==1.109.1
+numpy==1.26.4
+openpyxl==3.1.5
+Pillow==10.0.1
+python-dotenv==1.2.1
+requests==2.32.5
+torch==2.9.0+cpu ; sys_platform == "linux"
+torch==2.9.0 ; sys_platform != "linux"
+transformers==4.50.3
+streamlit==1.52.2
