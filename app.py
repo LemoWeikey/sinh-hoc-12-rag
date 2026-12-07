@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import hmac
 import html
 import os
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 import streamlit as st
 from PIL import UnidentifiedImageError
 
+from rag.config import ROOT
 from rag.index import BUILD_HINT, IndexNotBuilt, IndexStale
 from rag.pipeline import Answer, RagPipeline, Route
 
@@ -154,8 +156,15 @@ class BotTurn:
     role: str = "assistant"
 
 
-@st.cache_resource(show_spinner="Đang nạp dữ liệu SGK và mô hình nhận diện hình...")
-def load_pipeline() -> RagPipeline:
+def pipeline_version() -> str:
+    # Streamlit Cloud applies a push without restarting the process, so st.cache_resource
+    # would keep serving a pipeline built from the previous code and index.
+    files = [*sorted((ROOT / "rag").glob("*.py")), ROOT / "data" / "index" / "meta.json"]
+    return hashlib.sha256(b"".join(p.read_bytes() for p in files if p.is_file())).hexdigest()
+
+
+@st.cache_resource(max_entries=1, show_spinner="Đang nạp dữ liệu SGK và mô hình nhận diện hình...")
+def load_pipeline(version: str) -> RagPipeline:
     pipeline = RagPipeline.load()
     pipeline.warm_up()
     return pipeline
@@ -289,7 +298,7 @@ def main() -> None:
     if not unlocked():
         st.stop()
     try:
-        pipeline = load_pipeline()
+        pipeline = load_pipeline(pipeline_version())
     except IndexNotBuilt:
         st.error("Chưa có chỉ mục. Chạy các lệnh sau trong thư mục dự án rồi tải lại trang:")
         st.code(BUILD_HINT, language="bash")
