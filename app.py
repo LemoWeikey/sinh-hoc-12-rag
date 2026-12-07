@@ -4,18 +4,22 @@ import hmac
 import html
 import os
 import re
+from dataclasses import dataclass
 
 import streamlit as st
 from PIL import UnidentifiedImageError
 
 from rag.index import BUILD_HINT, IndexNotBuilt, IndexStale
 from rag.pipeline import Answer, RagPipeline, Route
-from rag.sheet import Item
 
-st.set_page_config(page_title="Sinh học 12 · Hỏi qua hình", page_icon="🧬", layout="wide")
+st.set_page_config(page_title="Sinh học 7–12 · Hỏi qua hình", page_icon="🧬", layout="centered")
 
-CITATION = re.compile(r"\s*\[(r\d{4})\]")
+CITATION = re.compile(r"\s*\[L\d{1,2}-r\d{4}[^\]]*\]")
 FROM_IMAGE = re.compile(r"\s*\(đọc từ hình\)")
+IMAGE_TYPES = ["png", "jpg", "jpeg", "webp"]
+DEFAULT_GRADE = 12
+USER_AVATAR = "🧑‍🎓"
+BOT_AVATAR = "🧬"
 
 CSS = """
 <style>
@@ -30,97 +34,124 @@ html, body, .stApp, .stMarkdown, p, li, label, textarea, input, h1, h2, h3, h4 {
     #f3faf6;
 }
 header[data-testid="stHeader"] { background: transparent; }
-.block-container { padding-top: 2.2rem; max-width: 1180px; }
+.block-container { padding-top: 2rem; padding-bottom: 8rem; max-width: 860px; }
 
 .hero {
-  position: relative; overflow: hidden; border-radius: 26px; padding: 34px 40px; margin-bottom: 1.6rem;
+  position: relative; overflow: hidden; border-radius: 24px; padding: 26px 32px; margin-bottom: 1.2rem;
   color: #fff; background: linear-gradient(135deg, #0f5132 0%, #198754 48%, #20c997 100%);
   box-shadow: 0 22px 45px -24px rgba(15, 81, 50, .65);
 }
 .hero::before, .hero::after {
   content: ""; position: absolute; border-radius: 50%; border: 2px solid rgba(255, 255, 255, .18);
 }
-.hero::before { width: 320px; height: 320px; right: -60px; top: -120px; background: rgba(255, 255, 255, .05); }
-.hero::after { width: 180px; height: 180px; right: 210px; bottom: -110px; background: rgba(255, 255, 255, .06); }
-.hero .eyebrow { letter-spacing: .16em; font-size: .76rem; font-weight: 700; opacity: .85; }
-.hero h1 { color: #fff; font-size: 2.35rem; font-weight: 800; margin: .25rem 0 .5rem; padding: 0; line-height: 1.15; }
-.hero p { color: rgba(255, 255, 255, .92); max-width: 650px; font-size: 1.02rem; margin: 0; }
-.hero .chips span {
-  display: inline-block; margin: 14px 8px 0 0; padding: 6px 13px; border-radius: 999px; font-size: .85rem;
-  background: rgba(255, 255, 255, .15); border: 1px solid rgba(255, 255, 255, .28);
-}
+.hero::before { width: 260px; height: 260px; right: -50px; top: -110px; background: rgba(255, 255, 255, .05); }
+.hero::after { width: 150px; height: 150px; right: 170px; bottom: -100px; background: rgba(255, 255, 255, .06); }
+.hero .eyebrow { letter-spacing: .16em; font-size: .74rem; font-weight: 700; opacity: .85; }
+.hero h1 { color: #fff; font-size: 2rem; font-weight: 800; margin: .2rem 0 .35rem; padding: 0; line-height: 1.15; }
+.hero p { color: rgba(255, 255, 255, .92); max-width: 560px; font-size: .98rem; margin: 0; }
 .hero .art {
-  position: absolute; right: 46px; top: 50%; font-size: 6.4rem; z-index: 1;
+  position: absolute; right: 38px; top: 50%; font-size: 5.2rem; z-index: 1;
   filter: drop-shadow(0 12px 22px rgba(0, 0, 0, .25)); animation: float 7s ease-in-out infinite;
 }
 @keyframes float {
   0%, 100% { transform: translateY(-50%) rotate(-8deg); }
   50% { transform: translateY(-60%) rotate(8deg); }
 }
-@media (max-width: 800px) { .hero .art { display: none; } .hero h1 { font-size: 1.75rem; } .hero { padding: 26px; } }
+@media (max-width: 700px) { .hero .art { display: none; } .hero h1 { font-size: 1.6rem; } .hero { padding: 22px; } }
 
-.st-key-ask, .st-key-answer, .st-key-login {
-  background: #fff; border: 1px solid #d5ecdf; border-radius: 22px; padding: 22px 24px 18px;
-  box-shadow: 0 14px 34px -24px rgba(23, 59, 44, .45);
+[data-testid="stChatMessage"] { background: transparent; padding: .35rem 0; gap: .7rem; }
+[data-testid="stChatMessage"] [data-testid^="stChatMessageAvatar"] {
+  background: #e4f3ea; border-radius: 50%; width: 2.3rem; height: 2.3rem; font-size: 1.25rem;
 }
-.card-title { font-weight: 700; font-size: 1.12rem; color: #173b2c; margin-bottom: .35rem; }
-.card-sub { color: #5b7a6b; font-size: .9rem; margin-bottom: .6rem; }
+[class*="st-key-bot-"] [data-testid="stChatMessageContent"] {
+  background: #fff; border: 1px solid #d5ecdf; border-radius: 6px 20px 20px 20px; padding: 14px 18px 8px;
+  box-shadow: 0 12px 28px -22px rgba(23, 59, 44, .55);
+}
+[class*="st-key-user-"] [data-testid="stChatMessage"] { flex-direction: row-reverse; }
+[class*="st-key-user-"] [data-testid="stChatMessageContent"] {
+  flex: 0 1 auto; max-width: 78%; margin-left: auto; color: #fff; padding: 12px 16px 6px;
+  background: linear-gradient(135deg, #198754, #20c997); border-radius: 20px 6px 20px 20px;
+  box-shadow: 0 12px 24px -16px rgba(25, 135, 84, .9);
+}
+[class*="st-key-user-"] [data-testid="stChatMessageContent"] p { color: #fff; }
+[class*="st-key-user-"] [data-testid="stImage"] img { border-radius: 12px; border: 2px solid rgba(255, 255, 255, .6); }
+.attached { font-size: .78rem; opacity: .85; margin-bottom: 4px; }
 
-[data-testid="stFileUploaderDropzone"] {
-  background: #f1faf5; border: 2px dashed #8fd3b0; border-radius: 16px;
-  flex-direction: column; align-items: center; gap: .6rem; padding: 20px 16px;
-  height: auto !important; min-height: 0 !important;
+[data-testid="stBottomBlockContainer"] {
+  max-width: 860px; padding-bottom: 1.4rem;
+  background: linear-gradient(to top, #f3faf6 75%, rgba(243, 250, 246, 0));
 }
-[data-testid="stFileUploaderDropzoneInstructions"] {
-  flex-direction: column; align-items: center; margin: 0; text-align: center; height: auto !important;
+[data-testid="stBottom"] > div { background: transparent; }
+[data-testid="stChatInput"] {
+  border: 2px solid #8fd3b0; border-radius: 24px; background: #fff;
+  box-shadow: 0 14px 32px -20px rgba(23, 59, 44, .55);
 }
-[data-testid="stFileUploaderDropzoneInstructions"] > div > span { display: none; }
-[data-testid="stFileUploaderDropzoneInstructions"] > div::before {
-  content: "Kéo thả hình vào đây"; display: block; font-weight: 600; color: #173b2c;
-}
-[data-testid="stFileUploaderDropzoneInstructions"] > div::after {
-  content: "PNG, JPG, WEBP · tối đa 15MB"; display: block; font-size: .8rem; color: #5b7a6b;
-}
-[data-testid="stFileUploaderDropzone"] > span { align-self: center; }
-[data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"] {
-  font-size: 0; border-radius: 999px; border-color: #8fd3b0; background: #fff;
-}
-[data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"]::after {
-  content: "📁 Chọn hình"; font-size: .92rem; font-weight: 600; color: #198754;
-}
-.stTextArea textarea { border-radius: 14px; background: #fbfefc; }
-[data-testid="stBaseButton-primary"] {
-  border: 0; border-radius: 999px; padding: .62rem 1.2rem; font-weight: 700;
-  background: linear-gradient(135deg, #198754, #20c997);
-  box-shadow: 0 10px 20px -10px rgba(25, 135, 84, .8); transition: transform .15s ease, filter .15s ease;
-}
-[data-testid="stBaseButton-primary"]:hover { transform: translateY(-1px); filter: brightness(1.06); }
-[data-testid="stImage"] img { border-radius: 14px; border: 1px solid #e1f1e8; }
+[data-testid="stChatInput"]:focus-within { border-color: #198754; }
+[data-testid="stChatInputSubmitButton"] { background: #198754; color: #fff; border-radius: 50%; }
 
 .badge {
-  display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 999px;
-  font-weight: 700; font-size: .86rem; margin-bottom: .7rem;
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 13px; border-radius: 999px;
+  font-weight: 700; font-size: .84rem; margin-bottom: .6rem;
 }
 .badge.fast { background: #e6f7ee; color: #0f5132; border: 1px solid #a8e0c3; }
 .badge.deep { background: #e7f3fb; color: #0b4a6f; border: 1px solid #b6dcf5; }
 .matched {
   background: #f4fbf7; border-left: 4px solid #20c997; border-radius: 10px; padding: 10px 14px;
-  color: #234; margin-bottom: .8rem; font-size: .95rem;
+  color: #234; margin-bottom: .8rem; font-size: .93rem;
 }
-.matched .meta { color: #5b7a6b; font-size: .82rem; margin-bottom: 2px; }
-.st-key-hint { background: #fff8e6; border-left: 4px solid #f0b429; border-radius: 12px; padding: 12px 16px; }
+.matched .meta { color: #5b7a6b; font-size: .8rem; margin-bottom: 2px; }
+[class*="st-key-hint-"] { background: #fff8e6; border-left: 4px solid #f0b429; border-radius: 12px; padding: 12px 16px; }
 [data-testid="stExpander"] details { border-radius: 14px; border-color: #d5ecdf; background: #fbfefc; }
+[class*="st-key-bot-"] [data-testid="stCaptionContainer"] { color: #7b998a; }
 
-.empty { text-align: center; padding: 38px 10px 26px; color: #4d6b5c; }
-.empty .icon { font-size: 3.4rem; }
-.empty h4 { color: #173b2c; margin: .4rem 0 .3rem; }
-.empty .steps span {
-  display: inline-block; margin: 12px 6px 0; padding: 6px 12px; border-radius: 999px;
-  background: #eef8f2; color: #1d6b48; font-size: .85rem; font-weight: 600;
+.st-key-login {
+  background: #fff; border: 1px solid #d5ecdf; border-radius: 22px; padding: 22px 24px 18px;
+  box-shadow: 0 14px 34px -24px rgba(23, 59, 44, .45);
 }
-.footer { text-align: center; color: #6b8a7a; font-size: .82rem; margin-top: 2rem; }
+.card-title { font-weight: 700; font-size: 1.12rem; color: #173b2c; margin-bottom: .35rem; }
+.st-key-grade-bar {
+  background: #fff; border: 1px solid #d5ecdf; border-radius: 16px; padding: 8px 16px; margin-bottom: .8rem;
+  box-shadow: 0 10px 24px -20px rgba(23, 59, 44, .5);
+}
+.st-key-grade-bar [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
+.st-key-grade-bar p { margin: 0; font-weight: 700; color: #173b2c; white-space: nowrap; }
+.st-key-grade-bar button[kind="segmented_controlActive"] { background: #198754; border-color: #198754; }
+.st-key-grade-bar button[kind="segmented_controlActive"] p { color: #fff; }
+.st-key-toolbar { margin-bottom: .2rem; }
+.st-key-toolbar [data-testid="stCaptionContainer"] { padding-top: .45rem; }
 </style>
 """
+
+WELCOME = (
+    "**Chào em 👋 Mình là trợ lý Sinh học lớp 7–12.**\n\n"
+    "1. Chọn **lớp** em đang hỏi ở thanh phía trên.\n"
+    "2. Bấm **📎** trong ô chat bên dưới để gửi một hình trong SGK (chụp thẳng, rõ chữ).\n"
+    "3. Gõ câu hỏi về hình đó rồi nhấn **Enter**.\n\n"
+    "Mình sẽ tìm đúng hình trong SGK của lớp đã chọn và trả lời dựa trên phần giải thích của bài. "
+    "Hỏi tiếp về cùng hình thì không cần gửi lại hình. Đổi lớp thì áp dụng từ câu hỏi kế tiếp."
+)
+NEED_GRADE = "Em chọn **lớp** ở thanh phía trên trước nhé, mình cần biết lớp để tìm đúng bài."
+NEED_IMAGE = "Em bấm **📎** để gửi một hình trong SGK trước nhé, mình cần hình để tìm đúng bài."
+GOT_IMAGE = "Đã nhận hình 👍 Em muốn hỏi gì về hình này?"
+
+
+# Streamlit re-executes this script on every interaction, redefining these classes; turns kept in
+# session_state from earlier runs belong to the old class objects, so dispatch on `role`, never isinstance.
+@dataclass(frozen=True)
+class UserTurn:
+    text: str
+    image: bytes | None
+    image_name: str | None
+    grade: int | None
+    role: str = "user"
+
+
+@dataclass(frozen=True)
+class BotTurn:
+    answer: Answer | None = None
+    note: str | None = None
+    error: str | None = None
+    role: str = "assistant"
 
 
 @st.cache_resource(show_spinner="Đang nạp dữ liệu SGK và mô hình nhận diện hình...")
@@ -130,20 +161,27 @@ def load_pipeline() -> RagPipeline:
     return pipeline
 
 
-def hero(n_images: int, n_items: int) -> None:
+def hero() -> None:
     st.markdown(
-        f"""
+        """
 <div class="hero">
-  <div class="eyebrow">🌿 SINH HỌC 12 · SGK CÁNH DIỀU</div>
+  <div class="eyebrow">🌿 SINH HỌC LỚP 7–12 · SGK CÁNH DIỀU</div>
   <h1>Hỏi đáp qua hình ảnh</h1>
-  <p>Tải lên một hình trong sách giáo khoa và đặt câu hỏi. Hệ thống tìm đúng hình trong SGK
+  <p>Gửi một hình trong sách giáo khoa kèm câu hỏi. Trợ lý tìm đúng hình trong SGK
   rồi trả lời dựa trên phần giải thích của bài.</p>
-  <div class="chips"><span>📷 {n_images} hình SGK</span><span>📖 {n_items} câu hỏi kèm giải thích</span>
-  <span>⚡ Trả lời ngay khi khớp câu hỏi</span></div>
   <div class="art">🧬</div>
 </div>""",
         unsafe_allow_html=True,
     )
+
+
+def grade_picker(grades: tuple[int, ...]) -> int | None:
+    default = DEFAULT_GRADE if DEFAULT_GRADE in grades else grades[-1]
+    with st.container(key="grade-bar", horizontal=True, vertical_alignment="center"):
+        st.markdown("📚 Chọn lớp")
+        return st.segmented_control(
+            "Lớp", grades, default=default, format_func=lambda g: f"Lớp {g}", key="grade", label_visibility="collapsed"
+        )
 
 
 def unlocked() -> bool:
@@ -166,22 +204,11 @@ def clean_answer(text: str) -> str:
     return FROM_IMAGE.sub(" :gray-badge[đọc từ hình]", CITATION.sub("", text))
 
 
-def empty_state() -> None:
-    st.markdown(
-        """
-<div class="empty">
-  <div class="icon">🔬</div>
-  <h4>Chưa có câu hỏi nào</h4>
-  <div>Tải lên một hình trong SGK Sinh học 12 và đặt câu hỏi, câu trả lời sẽ hiện ở đây.</div>
-  <div class="steps"><span>① Tải hình</span><span>② Đặt câu hỏi</span><span>③ Nhận giải thích</span></div>
-</div>""",
-        unsafe_allow_html=True,
-    )
-
-
-def render_answer(answer: Answer, items: dict[str, Item]) -> None:
+def render_answer(answer: Answer, items: dict, key: str) -> None:
     item = answer.preset_item
-    if answer.route is Route.PRESET:
+    # == not `is`: Streamlit purges project modules when any file changes, while the cached pipeline
+    # keeps returning members of the old Route class.
+    if answer.route == Route.PRESET:
         st.markdown('<span class="badge fast">⚡ Trả lời nhanh · khớp câu hỏi trong SGK</span>', unsafe_allow_html=True)
         st.markdown(
             f'<div class="matched"><div class="meta">📘 {html.escape(item.topic)}</div>{html.escape(item.question)}</div>',
@@ -189,7 +216,7 @@ def render_answer(answer: Answer, items: dict[str, Item]) -> None:
         )
         st.markdown(answer.text.replace("\n", "  \n"))
         if item.hint:
-            with st.container(key="hint"):
+            with st.container(key=f"hint-{key}"):
                 st.markdown("**🌱 Tri thức gợi ý**")
                 st.markdown(item.hint.replace("\n", "  \n"))
     else:
@@ -199,17 +226,66 @@ def render_answer(answer: Answer, items: dict[str, Item]) -> None:
     with st.expander("📚 Nguồn trong SGK"):
         seen: set[str] = set()
         for hit in answer.retrieval.chunk_hits:
-            source = items[hit.item_id]
             if hit.item_id in seen:
                 continue
             seen.add(hit.item_id)
-            st.markdown(f"**{source.topic}**")
+            st.markdown(f"**{items[hit.item_id].topic}**")
             st.caption(hit.text)
     st.caption(f"⏱ {answer.timings['total']:.1f} giây")
 
 
+def attachment_line(turn: UserTurn) -> str:
+    parts = []
+    if not turn.image and turn.image_name:
+        parts.append(f"📎 về hình {html.escape(turn.image_name)}")
+    if turn.grade:
+        parts.append(f"Lớp {turn.grade}")
+    return " · ".join(parts)
+
+
+def render_turn(index: int, turn: UserTurn | BotTurn, items: dict) -> None:
+    if turn.role == "user":
+        with st.container(key=f"user-{index}"), st.chat_message("user", avatar=USER_AVATAR):
+            if turn.image:
+                st.image(turn.image, width=230)
+            line = attachment_line(turn)
+            if line:
+                st.markdown(f'<div class="attached">{line}</div>', unsafe_allow_html=True)
+            if turn.text:
+                st.markdown(turn.text)
+        return
+    with st.container(key=f"bot-{index}"), st.chat_message("assistant", avatar=BOT_AVATAR):
+        render_bot_body(turn, items, str(index))
+
+
+def render_bot_body(turn: BotTurn, items: dict, key: str) -> None:
+    if turn.answer:
+        render_answer(turn.answer, items, key)
+    elif turn.error:
+        st.error(turn.error)
+    else:
+        st.markdown(turn.note)
+
+
+def respond(pipeline: RagPipeline, text: str, image: tuple[bytes, str] | None, grade: int | None) -> BotTurn:
+    if grade is None:
+        return BotTurn(note=NEED_GRADE)
+    if image is None:
+        return BotTurn(note=NEED_IMAGE)
+    if not text:
+        return BotTurn(note=GOT_IMAGE)
+    try:
+        return BotTurn(answer=pipeline.answer(image[0], text, grade))
+    except UnidentifiedImageError:
+        st.session_state.pop("image", None)
+        return BotTurn(error="Không đọc được hình này. Em gửi lại tệp png, jpg hoặc webp khác nhé.")
+    except Exception as exc:
+        return BotTurn(error=f"Không xử lý được yêu cầu: {type(exc).__name__}: {exc}")
+
+
 def main() -> None:
     st.markdown(CSS, unsafe_allow_html=True)
+    hero()
     if not unlocked():
         st.stop()
     try:
@@ -222,41 +298,40 @@ def main() -> None:
         st.error(str(exc))
         st.stop()
 
-    hero(len(pipeline.index.image_names), len(pipeline.items))
-    left, right = st.columns([5, 6], gap="large")
-    with left, st.container(key="ask"):
-        st.markdown('<div class="card-title">📷 Hình và câu hỏi</div>', unsafe_allow_html=True)
-        st.markdown('<div class="card-sub">Chụp thẳng, rõ chữ trong hình để tìm đúng hình nhanh hơn.</div>',
-                    unsafe_allow_html=True)
-        upload = st.file_uploader("Hình", type=["png", "jpg", "jpeg", "webp"], label_visibility="collapsed")
-        if upload:
-            st.image(upload)
-        question = st.text_area(
-            "Câu hỏi", height=110,
-            placeholder="Ví dụ: Quan sát hình, hãy nêu các thành phần cấu trúc của gene…",
-        )
-        asked = st.button("🔍 Hỏi ngay", type="primary", use_container_width=True)
+    grade = grade_picker(pipeline.grades)
+    history: list[UserTurn | BotTurn] = st.session_state.setdefault("history", [])
+    if history:
+        with st.container(key="toolbar", horizontal=True, horizontal_alignment="distribute"):
+            current = st.session_state.get("image")
+            st.caption(f"📎 Đang hỏi về hình: {current[1]}" if current else "")
+            if st.button("🔄 Cuộc trò chuyện mới", type="tertiary"):
+                st.session_state.history = []
+                st.session_state.pop("image", None)
+                st.rerun()
 
-    with right, st.container(key="answer"):
-        st.markdown('<div class="card-title">📖 Câu trả lời</div>', unsafe_allow_html=True)
-        if asked:
-            if upload is None or not question.strip():
-                st.warning("Cần có cả hình và câu hỏi.")
-            else:
-                try:
-                    with st.spinner("Đang tìm hình khớp và đọc phần giải thích..."):
-                        st.session_state.answer = pipeline.answer(upload.getvalue(), question)
-                except UnidentifiedImageError:
-                    st.error("Không đọc được hình. Hãy thử tệp png, jpg hoặc webp khác.")
-                except Exception as exc:
-                    st.error(f"Không xử lý được yêu cầu: {type(exc).__name__}: {exc}")
-        if "answer" in st.session_state:
-            render_answer(st.session_state.answer, pipeline.items)
-        else:
-            empty_state()
+    with st.container(key="bot-welcome"), st.chat_message("assistant", avatar=BOT_AVATAR):
+        st.markdown(WELCOME)
+    for index, turn in enumerate(history):
+        render_turn(index, turn, pipeline.items)
 
-    st.markdown('<div class="footer">🌿 Dữ liệu: SGK Sinh học 12 (Cánh Diều) · '
-                'Câu trả lời dựa trên phần giải thích của bộ dữ liệu</div>', unsafe_allow_html=True)
+    prompt = st.chat_input("Hỏi về hình trong SGK… (bấm 📎 để gửi hình)", accept_file=True, file_type=IMAGE_TYPES)
+    if not prompt:
+        return
+    text = (prompt.text or "").strip()
+    upload = prompt.files[0] if prompt.files else None
+    if upload is not None:
+        st.session_state.image = (upload.getvalue(), upload.name)
+    current = st.session_state.get("image")
+    user = UserTurn(text, upload.getvalue() if upload else None, current[1] if current else None, grade)
+    history.append(user)
+    render_turn(len(history) - 1, user, pipeline.items)
+
+    index = len(history)
+    with st.container(key=f"bot-{index}"), st.chat_message("assistant", avatar=BOT_AVATAR):
+        with st.spinner("Đang tìm hình khớp và đọc phần giải thích..."):
+            bot = respond(pipeline, text, current, grade)
+        render_bot_body(bot, pipeline.items, str(index))
+    history.append(bot)
 
 
 if __name__ == "__main__":

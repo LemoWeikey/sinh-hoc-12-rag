@@ -14,16 +14,23 @@ def _env(name: str, default: str) -> str:
     return os.getenv(name) or default
 
 
+ALL_GRADES = (7, 8, 9, 10, 11, 12)
+
+
+def parse_grades(raw: str) -> tuple[int, ...]:
+    parts = {part.strip() for part in raw.split(",") if part.strip()}
+    if not parts or not parts <= {str(g) for g in ALL_GRADES}:
+        raise ValueError(f'RAG_GRADES="{raw}" không hợp lệ: ghi các lớp trong {ALL_GRADES} cách nhau bằng dấu phẩy, ví dụ "7,8,12".')
+    return tuple(sorted(int(part) for part in parts))
+
+
 @dataclass(frozen=True)
 class Settings:
     root: Path = ROOT
 
-    sheet_name: str = "Lop 12"
     xlsx_file_id: str = "1_akSgVALoJWOaG-Th28Q9Ifafc6seNDc"
-    image_folders: tuple[tuple[str, str], ...] = (
-        ("L12", "1tUeoQXSLlsLnW499aXr-xTLYZ5gD4AQR"),
-        ("L12_crop", "1TZfjrPGXSLYwtQNpLHJVAxpo06vV0UM1"),
-    )
+    drive_root_folder_id: str = "1MeKGxSsYP7kOy_4KeacdWx3fFUiifWUT"
+    grades: tuple[int, ...] = field(default_factory=lambda: parse_grades(_env("RAG_GRADES", ",".join(map(str, ALL_GRADES)))))
 
     caption_model: str = field(default_factory=lambda: _env("RAG_CAPTION_MODEL", "gpt-5.4-mini"))
     answer_model: str = field(default_factory=lambda: _env("RAG_ANSWER_MODEL", "gpt-5.4-mini"))

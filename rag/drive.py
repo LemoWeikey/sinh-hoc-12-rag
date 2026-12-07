@@ -15,8 +15,15 @@ from rag.config import Settings
 
 DOWNLOAD_URL = "https://drive.google.com/uc?export=download&id={id}"
 FOLDER_URL = "https://drive.google.com/embeddedfolderview?id={id}"
-ENTRY_RE = re.compile(r'id="entry-([^"]+)".*?flip-entry-title">([^<]*)', re.S)
+ENTRY_RE = re.compile(r'id="entry-([^"]+)".*?<a href="([^"]+)".*?flip-entry-title">([^<]*)', re.S)
 DOWNLOAD_THREADS = 8
+
+
+@dataclass(frozen=True)
+class Entry:
+    id: str
+    name: str
+    is_folder: bool
 
 
 @dataclass(frozen=True)
@@ -39,9 +46,27 @@ def _fetch(url: str) -> bytes:
     raise RuntimeError(f"Không tải được {url}: {last}")
 
 
-def list_folder(folder_id: str) -> dict[str, str]:
+def list_folder(folder_id: str) -> list[Entry]:
     page = _fetch(FOLDER_URL.format(id=folder_id)).decode("utf-8", errors="replace")
-    return {html.unescape(name): file_id for file_id, name in ENTRY_RE.findall(page)}
+    return [Entry(file_id, html.unescape(name).strip(), "/folders/" in href) for file_id, href, name in ENTRY_RE.findall(page)]
+
+
+def list_grade_images(settings: Settings) -> dict[int, dict[str, str]]:
+    subfolders = {e.name: e.id for e in list_folder(settings.drive_root_folder_id) if e.is_folder}
+    owner: dict[str, str] = {}
+    by_grade: dict[int, dict[str, str]] = {}
+    for grade in settings.grades:
+        by_grade[grade] = {}
+        for title in (f"L{grade}", f"L{grade}_crop"):
+            if title not in subfolders:
+                raise RuntimeError(f"Không thấy thư mục {title} trong thư mục gốc trên Drive (có: {sorted(subfolders)}).")
+            listing = {e.name: e.id for e in list_folder(subfolders[title]) if not e.is_folder}
+            clash = sorted(name for name in listing if name in owner)
+            if clash:
+                raise RuntimeError(f"Tên ảnh trùng giữa các thư mục ({owner[clash[0]]} và {title}): {clash[:5]}")
+            owner.update(dict.fromkeys(listing, title))
+            by_grade[grade].update(listing)
+    return by_grade
 
 
 def _write_atomic(dest: Path, data: bytes, check) -> None:
@@ -76,25 +101,24 @@ def sync(settings: Settings | None = None) -> SyncReport:
     _write_atomic(settings.xlsx_path, _fetch(DOWNLOAD_URL.format(id=settings.xlsx_file_id)), _check_xlsx)
     print(f"Đã tải {settings.xlsx_path.name} ({settings.xlsx_path.stat().st_size:,} byte).")
 
-    files: dict[str, str] = {}
-    for folder_name, folder_id in settings.image_folders:
-        listing = list_folder(folder_id)
-        clash = files.keys() & listing.keys()
-        if clash:
-            raise RuntimeError(f"Tên ảnh trùng giữa các thư mục: {sorted(clash)[:5]}")
-        print(f"Thư mục {folder_name}: {len(listing)} tệp.")
-        files.update(listing)
-
+    by_grade = list_grade_images(settings)
     todo = {
-        name: file_id
-        for name, file_id in files.items()
-        if not (settings.images_dir / name).is_file() or (settings.images_dir / name).stat().st_size == 0
+        grade: {
+            name: file_id
+            for name, file_id in files.items()
+            if not (settings.images_dir / name).is_file() or (settings.images_dir / name).stat().st_size == 0
+        }
+        for grade, files in by_grade.items()
     }
+    downloads = {name: file_id for missing in todo.values() for name, file_id in missing.items()}
     with ThreadPoolExecutor(DOWNLOAD_THREADS) as pool:
-        list(pool.map(lambda kv: _download_image(settings.images_dir / kv[0], kv[1]), todo.items()))
+        list(pool.map(lambda kv: _download_image(settings.images_dir / kv[0], kv[1]), downloads.items()))
 
-    report = SyncReport(listed=len(files), downloaded=len(todo), skipped=len(files) - len(todo))
-    print(f"Ảnh: liệt kê {report.listed}, tải mới {report.downloaded}, bỏ qua (đã có) {report.skipped}.")
+    for grade, files in by_grade.items():
+        print(f"Lớp {grade}: liệt kê {len(files)}, tải mới {len(todo[grade])}, bỏ qua (đã có) {len(files) - len(todo[grade])}.")
+    listed = sum(len(files) for files in by_grade.values())
+    report = SyncReport(listed=listed, downloaded=len(downloads), skipped=listed - len(downloads))
+    print(f"Tổng ảnh: liệt kê {report.listed}, tải mới {report.downloaded}, bỏ qua (đã có) {report.skipped}.")
     return report
 
 

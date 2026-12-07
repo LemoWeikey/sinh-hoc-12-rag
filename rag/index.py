@@ -42,6 +42,10 @@ class Index:
     chunk_vecs: np.ndarray
     meta: dict
 
+    @property
+    def grades(self) -> tuple[int, ...]:
+        return tuple(self.meta["grades"])
+
     @classmethod
     def load(cls, settings: Settings | None = None) -> "Index":
         settings = settings or Settings()
@@ -97,12 +101,18 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _caption_all(enc: Encoders, settings: Settings, blobs: dict[str, bytes]) -> dict[str, str]:
+def _caption_plan(settings: Settings, blobs: dict[str, bytes]) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     cache_path = settings.index_dir / "captions.json"
     cache: dict[str, str] = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else {}
     recipe = f"{settings.caption_model}\n{settings.caption_effort}\n{CAPTION_PROMPT}\n".encode()
     digests = {name: _sha256(recipe + b) for name, b in blobs.items()}
     pending = {digest: name for name, digest in digests.items() if digest not in cache}
+    return cache, digests, pending
+
+
+def _caption_all(enc: Encoders, settings: Settings, blobs: dict[str, bytes]) -> dict[str, str]:
+    cache_path = settings.index_dir / "captions.json"
+    cache, digests, pending = _caption_plan(settings, blobs)
     cached = sum(digest not in pending for digest in digests.values())
     print(f"Mô tả ảnh: {cached} ảnh đã có trong cache, {len(pending)} cần gọi API.")
 
@@ -131,15 +141,26 @@ def _caption_all(enc: Encoders, settings: Settings, blobs: dict[str, bytes]) -> 
     return {name: cache[digest] for name, digest in digests.items()}
 
 
+def _image_grades(items: list[Item]) -> dict[str, int]:
+    grades: dict[str, set[int]] = {}
+    for item in items:
+        grades.setdefault(item.image, set()).add(item.grade)
+    shared = {name: sorted(g) for name, g in grades.items() if len(g) > 1}
+    if shared:
+        raise ValueError(f"Ảnh được dùng ở nhiều lớp (tên ảnh phải riêng cho từng lớp): {shared}")
+    return {name: next(iter(g)) for name, g in grades.items()}
+
+
 def build(settings: Settings | None = None) -> Index:
     settings = settings or Settings()
     started = time.perf_counter()
     _recover(settings.index_dir)
     enc = get_encoders(settings)
 
-    items = load_items(settings.xlsx_path, settings.sheet_name)
+    items = load_items(settings.xlsx_path, settings.grades)
     chunks = chunk_items(items)
-    image_names = sorted({item.image for item in items})
+    image_grade = _image_grades(items)
+    image_names = sorted(image_grade)
     missing = [n for n in image_names if not (settings.images_dir / n).is_file()]
     if missing:
         raise FileNotFoundError(f"Thiếu {len(missing)} ảnh trong {settings.images_dir} (chạy python -m rag.drive): {missing}")
@@ -157,13 +178,24 @@ def build(settings: Settings | None = None) -> Index:
     q_vecs = enc.embed([item.question for item in questioned])
     chunk_vecs = enc.embed([c.text for c in chunks])
 
+    item_grade = {item.id: item.grade for item in items}
     meta = {
         "models": {"caption": settings.caption_model, "embed": settings.embed_model, "dino": settings.dino_model},
+        "grades": list(settings.grades),
         "counts": {
             "items": len(items),
             "images": len(image_names),
             "questions": len(questioned),
             "chunks": len(chunks),
+        },
+        "counts_by_grade": {
+            str(g): {
+                "items": sum(i.grade == g for i in items),
+                "images": sum(grade == g for grade in image_grade.values()),
+                "questions": sum(i.grade == g for i in questioned),
+                "chunks": sum(item_grade[c.item_id] == g for c in chunks),
+            }
+            for g in settings.grades
         },
         "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "xlsx_sha256": _sha256(settings.xlsx_path.read_bytes()),
@@ -190,6 +222,8 @@ def build(settings: Settings | None = None) -> Index:
     _swap_in(staged, live)
 
     print(f"Đã dựng chỉ mục {meta['counts']} trong {time.perf_counter() - started:.1f}s tại {live}.")
+    for grade, counts in meta["counts_by_grade"].items():
+        print(f"  Lớp {grade}: {counts}")
     return Index.load(settings)
 
 

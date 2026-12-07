@@ -9,6 +9,8 @@ import numpy as np
 
 from rag.pipeline import RagPipeline, Route, decide_route
 
+GRADE = 12
+
 
 def family(image: str) -> str:
     return image.split("_crop")[0].rsplit(".", 1)[0]
@@ -28,7 +30,7 @@ def main():
     s = pipe.settings
 
     def run(c):
-        return pipe.retrieve((root / c["image"]).read_bytes(), c["question"])
+        return pipe.retrieve((root / c["image"]).read_bytes(), c["question"], grade=GRADE)
 
     with cf.ThreadPoolExecutor(args.workers) as ex:
         rets = list(ex.map(run, cases))
@@ -93,7 +95,7 @@ def main():
     for c in cases:
         if shown >= args.answers or c["kind"] not in ("detail", "cross"):
             continue
-        a = pipe.answer((root / c["image"]).read_bytes(), c["question"])
+        a = pipe.answer((root / c["image"]).read_bytes(), c["question"], grade=GRADE)
         shown += 1
         print(f"\n--- {c['id']} [{c['kind']}] route={a.route.value} kỳ vọng={c['expect_route']} dòng={c['expect_item']} "
               f"thời gian={sum(a.timings.values()):.1f}s\nHỏi: {c['question']}\nĐáp: {a.text[:900]}")

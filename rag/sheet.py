@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -24,6 +25,7 @@ FIRST_DATA_ROW = 3
 @dataclass(frozen=True)
 class Item:
     id: str
+    grade: int
     image: str
     topic: str
     page: str
@@ -66,35 +68,43 @@ def _header_columns(ws) -> dict[str, int]:
     return found
 
 
-def load_items(xlsx_path, sheet_name: str = "Lop 12") -> list[Item]:
+def sheet_name(grade: int) -> str:
+    return f"Lop {grade}"
+
+
+def _sheet_items(ws, grade: int) -> list[Item]:
+    cols = _header_columns(ws)
+    items: list[Item] = []
+    for excel_row, row in enumerate(ws.iter_rows(min_row=FIRST_DATA_ROW, values_only=True), FIRST_DATA_ROW):
+        def get(name: str) -> object:
+            idx = cols[name]
+            return row[idx] if idx < len(row) else None
+
+        image, explanation = _text(get(COL_IMAGE)), _text(get(COL_EXPLANATION))
+        if image is None and explanation is None:
+            continue
+        if image is None or explanation is None:
+            print(f"Bỏ qua {ws.title} dòng {excel_row}: thiếu tên ảnh hoặc phần giải thích (đang nhập dở?).", file=sys.stderr)
+            continue
+        items.append(
+            Item(
+                id=f"L{grade}-r{excel_row:04d}",
+                grade=grade,
+                image=image,
+                topic=_text(get(COL_TOPIC)) or "",
+                page=_page(get(COL_PAGE)),
+                question=_text(get(COL_QUESTION)),
+                explanation=explanation,
+                hint=_text(get(COL_HINT)),
+            )
+        )
+    return items
+
+
+def load_items(xlsx_path, grades: Iterable[int]) -> list[Item]:
     wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
     try:
-        ws = wb[sheet_name]
-        cols = _header_columns(ws)
-        items: list[Item] = []
-        for excel_row, row in enumerate(ws.iter_rows(min_row=FIRST_DATA_ROW, values_only=True), FIRST_DATA_ROW):
-            def get(name: str) -> object:
-                idx = cols[name]
-                return row[idx] if idx < len(row) else None
-
-            image, explanation = _text(get(COL_IMAGE)), _text(get(COL_EXPLANATION))
-            if image is None and explanation is None:
-                continue
-            if image is None or explanation is None:
-                print(f"Bỏ qua dòng {excel_row}: thiếu tên ảnh hoặc phần giải thích (đang nhập dở?).", file=sys.stderr)
-                continue
-            items.append(
-                Item(
-                    id=f"r{excel_row:04d}",
-                    image=image,
-                    topic=_text(get(COL_TOPIC)) or "",
-                    page=_page(get(COL_PAGE)),
-                    question=_text(get(COL_QUESTION)),
-                    explanation=explanation,
-                    hint=_text(get(COL_HINT)),
-                )
-            )
-        return items
+        return [item for grade in grades for item in _sheet_items(wb[sheet_name(grade)], grade)]
     finally:
         wb.close()
 

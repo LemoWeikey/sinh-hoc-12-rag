@@ -12,12 +12,13 @@ XLSX, IMG_DIR, OUT, ENV = sys.argv[1:5]
 os.makedirs(f"{OUT}/images", exist_ok=True)
 client = OpenAI(api_key=dotenv_values(ENV)["OPENAI_API_KEY"])
 
-ws = openpyxl.load_workbook(XLSX)["Lop 12"]
+GRADE = 12
+ws = openpyxl.load_workbook(XLSX)[f"Lop {GRADE}"]
 items = []
 for i, r in enumerate(ws.iter_rows(min_row=3, values_only=True), start=3):
     if not (r[7] or r[8] or r[9]):
         continue
-    items.append({"id": f"r{i:04d}", "image": str(r[7]).strip(), "question": (str(r[8]).strip() if r[8] else None),
+    items.append({"id": f"L{GRADE}-r{i:04d}", "image": str(r[7]).strip(), "question": (str(r[8]).strip() if r[8] else None),
                   "explanation": str(r[9]).strip()})
 with_q = [it for it in items if it["question"]]
 rng = random.Random(42)

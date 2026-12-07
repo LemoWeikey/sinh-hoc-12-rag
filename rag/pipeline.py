@@ -8,11 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from PIL import UnidentifiedImageError
 
-from rag.config import Settings
+from rag.config import ALL_GRADES, Settings
 from rag.encoders import decode_rgb, get_encoders
 from rag.index import Index, IndexStale
 from rag.sheet import Item
@@ -20,23 +21,16 @@ from rag.sheet import Item
 EXPLANATION_SNIPPET_CHARS = 500
 
 SYSTEM_PROMPT = (
-    "Bạn là gia sư Sinh học lớp 12. Hãy trả lời câu hỏi của học sinh về hình ảnh được gửi kèm, "
-    "dựa trên NGỮ CẢNH bên dưới.\n"
-    "- Bộ dữ liệu không có cột đáp án riêng: đáp án nằm trong phần GIẢI THÍCH. Hãy rút câu trả lời từ đó "
-    "và trình bày theo hai phần:\n"
+    "Bạn là gia sư môn Sinh học (KHTN/Sinh học lớp 7–12). Trả lời câu hỏi của học sinh về hình được gửi kèm, CHỈ dựa trên NGỮ CẢNH bên dưới.\n"
+    "- Bộ dữ liệu không có cột đáp án riêng: đáp án nằm trong phần GIẢI THÍCH. Hãy rút câu trả lời từ đó và trình bày theo hai phần:\n"
     "  **Trả lời:** 1-3 câu đi thẳng vào câu hỏi.\n"
-    "  **Giải thích chi tiết:** trình bày đầy đủ mọi ý trong phần giải thích có liên quan đến câu hỏi, "
-    "giữ nguyên thuật ngữ, số liệu, ví dụ; không tóm lược làm mất ý; dùng gạch đầu dòng; liên hệ với "
-    "các chi tiết nhìn thấy trong hình khi phù hợp.\n"
+    "  **Giải thích chi tiết:** trình bày đầy đủ mọi ý trong phần giải thích có liên quan đến câu hỏi, giữ nguyên thuật ngữ, số liệu, ví dụ; không tóm lược làm mất ý; dùng gạch đầu dòng.\n"
+    "- TUYỆT ĐỐI không thêm kiến thức ngoài ngữ cảnh, không suy diễn thêm, không tự nêu nguyên nhân, cơ chế, số liệu hay ví dụ mà ngữ cảnh không có.\n"
+    "- Hình chỉ dùng để xác định học sinh đang hỏi phần nào của phần giải thích. Được nhắc lại chữ, nhãn, kí hiệu nhìn thấy trong hình, khi đó ghi \"(đọc từ hình)\" ngay sau câu và không gắn mã mục.\n"
+    "- Nếu ngữ cảnh không đủ để trả lời một phần hay toàn bộ câu hỏi, nói rõ \"Phần giải thích trong dữ liệu chưa đề cập ...\" và không tự trả lời phần đó.\n"
     "- Ưu tiên phần 1 (GIẢI THÍCH LIÊN QUAN). Phần 2 (CÂU HỎI TƯƠNG TỰ) chỉ để tham khảo.\n"
-    "- Chỉ gắn mã mục dạng [r0012] sau câu có nội dung lấy từ NGỮ CẢNH. Không tự bịa mã mục.\n"
-    "- Chi tiết tự đọc từ hình học sinh gửi (chữ, nhãn, trình tự, kí hiệu a/b, màu sắc) mà ngữ cảnh không nêu "
-    "thì ghi \"(đọc từ hình)\" ngay sau câu đó và KHÔNG gắn mã mục.\n"
-    "- Nếu ngữ cảnh không đề cập một ý nào đó, hãy nói rõ điều đó, và đánh dấu "
-    "\"(kiến thức bổ sung, ngoài bộ dữ liệu)\" cho phần dùng kiến thức chung.\n"
-    "- Hình học sinh gửi là căn cứ chính; nếu ngữ cảnh rõ ràng không liên quan đến hình đó thì nói rõ.\n"
-    "- Mỗi mục ngữ cảnh ghi kèm ảnh gốc trong SGK và độ khớp với hình học sinh gửi. Khi các mục nói về "
-    "các hình khác nhau, dựa vào mục ghi KHỚP NHẤT để xác định hình học sinh đang hỏi.\n"
+    "- Chỉ gắn mã mục dạng [L12-r0012] sau câu có nội dung lấy từ NGỮ CẢNH. Không tự bịa mã mục.\n"
+    "- Mỗi mục ngữ cảnh ghi kèm ảnh gốc và độ khớp với hình học sinh gửi. Khi các mục nói về các hình khác nhau, dựa vào mục ghi KHỚP NHẤT để xác định hình học sinh đang hỏi.\n"
     "- Trả lời bằng tiếng Việt, có cấu trúc, không chào hỏi và không mời hỏi thêm ở cuối."
 )
 
@@ -141,8 +135,22 @@ def _timed(fn, *args) -> tuple[object, float]:
     return fn(*args), time.perf_counter() - start
 
 
+class _Ranking(NamedTuple):
+    image_hits: list[ImageHit]
+    candidates: list[Candidate]
+    question_hits: list[QuestionHit]
+    chunk_hits: list[ChunkHit]
+    route: Route
+    preset_item_id: str | None
+
+
+def mask_grade(scores: np.ndarray, grades: np.ndarray, grade: int | None) -> np.ndarray:
+    return scores if grade is None else np.where(grades == grade, scores, -np.inf)
+
+
 def _top(scores: np.ndarray, k: int) -> np.ndarray:
-    return np.argsort(-scores, kind="stable")[:k]
+    top = np.argsort(-scores, kind="stable")[:k]
+    return top[np.isfinite(scores[top])]
 
 
 class RagPipeline:
@@ -154,6 +162,10 @@ class RagPipeline:
         image_pos = {name: i for i, name in enumerate(index.image_names)}
         self._q_img = np.array([image_pos[self.items[i].image] for i in index.q_item_ids])
         self._chunk_img = np.array([image_pos[self.items[c.item_id].image] for c in index.chunks])
+        image_grade = {item.image: item.grade for item in index.items}
+        self._img_grade = np.array([image_grade[name] for name in index.image_names])
+        self._q_grade = np.array([self.items[i].grade for i in index.q_item_ids])
+        self._chunk_grade = np.array([self.items[c.item_id].grade for c in index.chunks])
 
     @classmethod
     def load(cls, settings: Settings | None = None) -> "RagPipeline":
@@ -168,28 +180,16 @@ class RagPipeline:
     def warm_up(self) -> None:
         self.encoders.load_dino()
 
-    def retrieve(self, image: bytes, question: str) -> Retrieval:
-        question = question.strip()
-        if not question:
-            raise ValueError("Câu hỏi đang trống.")
-        s, idx, enc = self.settings, self.index, self.encoders
-        started = time.perf_counter()
+    @property
+    def grades(self) -> tuple[int, ...]:
+        return self.index.grades
 
-        with ThreadPoolExecutor(3) as pool:
-            f_caption = pool.submit(_timed, enc.caption, image)
-            f_dino = pool.submit(_timed, lambda: enc.dino_encode([decode_rgb(image)])[0])
-            f_question = pool.submit(_timed, lambda: enc.embed([question])[0])
-            caption, t_caption = f_caption.result()
-            dino_vec, t_dino = f_dino.result()
-            q_vec, t_question = f_question.result()
-
-        (cap_vec, query_vec), t_query = _timed(enc.embed, [caption, f"{question}\nMô tả hình: {caption}"])
-
-        rank_start = time.perf_counter()
+    def _rank(self, dino_vec: np.ndarray, cap_vec: np.ndarray, q_vec: np.ndarray, query_vec: np.ndarray, grade: int | None) -> _Ranking:
+        s, idx = self.settings, self.index
         dino_sim = idx.img_dino @ dino_vec
         caption_sim = idx.img_caption @ cap_vec
         img_scores = s.w_dino * dino_sim + s.w_caption * caption_sim
-        top_images = _top(img_scores, s.top_k_images)
+        top_images = _top(mask_grade(img_scores, self._img_grade, grade), s.top_k_images)
         image_hits = [
             ImageHit(idx.image_names[i], float(img_scores[i]), float(dino_sim[i]), float(caption_sim[i]))
             for i in top_images
@@ -209,34 +209,50 @@ class RagPipeline:
         chunk_scores = idx.chunk_vecs @ query_vec + s.chunk_img_weight * img_scores[self._chunk_img]
         chunk_hits = [
             ChunkHit(idx.chunks[i].id, idx.chunks[i].item_id, idx.chunks[i].kind, float(chunk_scores[i]), idx.chunks[i].text)
-            for i in _top(chunk_scores, s.top_k_chunks)
+            for i in _top(mask_grade(chunk_scores, self._chunk_grade, grade), s.top_k_chunks)
         ]
         question_scores = q_scores + s.chunk_img_weight * q_img_scores
         question_hits = [
             QuestionHit(idx.q_item_ids[i], self.items[idx.q_item_ids[i]].question or "", float(question_scores[i]))
-            for i in _top(question_scores, s.top_k_questions)
+            for i in _top(mask_grade(question_scores, self._q_grade, grade), s.top_k_questions)
         ]
-        now = time.perf_counter()
+        return _Ranking(image_hits, candidates, question_hits, chunk_hits, route, preset_item_id)
+
+    def retrieve(self, image: bytes, question: str, grade: int | None = None) -> Retrieval:
+        question = question.strip()
+        if not question:
+            raise ValueError("Câu hỏi đang trống.")
+        if grade is not None and grade not in self.grades:
+            raise ValueError(f"Chỉ mục chưa có lớp {grade} (đang có lớp: {list(self.grades)}). Dựng lại: python -m rag.index")
+        enc = self.encoders
+        started = time.perf_counter()
+
+        with ThreadPoolExecutor(3) as pool:
+            f_caption = pool.submit(_timed, enc.caption, image)
+            f_dino = pool.submit(_timed, lambda: enc.dino_encode([decode_rgb(image)])[0])
+            f_question = pool.submit(_timed, lambda: enc.embed([question])[0])
+            caption, t_caption = f_caption.result()
+            dino_vec, t_dino = f_dino.result()
+            q_vec, t_question = f_question.result()
+
+        (cap_vec, query_vec), t_query = _timed(enc.embed, [caption, f"{question}\nMô tả hình: {caption}"])
+
+        ranking, t_rank = _timed(self._rank, dino_vec, cap_vec, q_vec, query_vec, grade)
         return Retrieval(
             query_caption=caption,
-            image_hits=image_hits,
-            candidates=candidates,
-            question_hits=question_hits,
-            chunk_hits=chunk_hits,
-            route=route,
-            preset_item_id=preset_item_id,
+            **ranking._asdict(),
             timings={
                 "caption": t_caption,
                 "dino": t_dino,
                 "embed_question": t_question,
                 "embed_query": t_query,
-                "rank": now - rank_start,
-                "retrieve": now - started,
+                "rank": t_rank,
+                "retrieve": time.perf_counter() - started,
             },
         )
 
-    def answer(self, image: bytes, question: str) -> Answer:
-        retrieval = self.retrieve(image, question)
+    def answer(self, image: bytes, question: str, grade: int | None = None) -> Answer:
+        retrieval = self.retrieve(image, question, grade)
         timings = dict(retrieval.timings)
         if retrieval.route is Route.PRESET:
             item = self.items[retrieval.preset_item_id]
@@ -268,9 +284,10 @@ def _print_answer(answer: Answer, items: dict[str, Item]) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Hỏi đáp Sinh học 12 theo ảnh và câu hỏi.")
+    parser = argparse.ArgumentParser(description="Hỏi đáp Sinh học lớp 7 đến 12 theo ảnh và câu hỏi.")
     parser.add_argument("--image", required=True, type=Path, help="Đường dẫn ảnh")
     parser.add_argument("--question", required=True, help="Câu hỏi")
+    parser.add_argument("--grade", type=int, choices=ALL_GRADES, help="Chỉ tìm trong lớp này (mặc định: mọi lớp)")
     parser.add_argument("--json", action="store_true", help="In kết quả dạng JSON")
     args = parser.parse_args(argv)
     if not args.image.is_file():
@@ -284,7 +301,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(f"Không đọc được ảnh: {args.image}")
 
     pipeline = RagPipeline.load()
-    answer = pipeline.answer(image, args.question)
+    answer = pipeline.answer(image, args.question, args.grade)
     if args.json:
         json.dump(asdict(answer), sys.stdout, ensure_ascii=False, indent=2)
         print()
