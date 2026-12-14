@@ -6,17 +6,41 @@ import html
 import os
 import random
 import re
+import sys
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 import streamlit as st
 from PIL import UnidentifiedImageError
 
-from rag.config import ROOT
-from rag.index import BUILD_HINT, IndexNotBuilt, IndexStale
-from rag.pipeline import Answer, AnswerKind, RagPipeline
-from rag.review import GradedAnswer, Verdict
-from rag.sheet import Item
+APP_DIR = Path(__file__).resolve().parent
+
+
+def rag_code_version() -> str:
+    return hashlib.sha256(b"".join(p.read_bytes() for p in sorted((APP_DIR / "rag").glob("*.py")))).hexdigest()
+
+
+def drop_stale_rag_modules() -> None:
+    # Streamlit Cloud applies a push to the running process and re-executes app.py, but keeps the rag.* modules it
+    # imported earlier, so new app code meets old classes (AttributeError: AnswerKind.CHITCHAT).
+    version = rag_code_version()
+    package = sys.modules.get("rag")
+    if package is not None and getattr(package, "code_version", None) != version:
+        for name in [name for name in sys.modules if name == "rag" or name.startswith("rag.")]:
+            del sys.modules[name]
+    import rag
+
+    rag.code_version = version
+
+
+drop_stale_rag_modules()
+
+from rag.config import ROOT  # noqa: E402
+from rag.index import BUILD_HINT, IndexNotBuilt, IndexStale  # noqa: E402
+from rag.pipeline import Answer, AnswerKind, RagPipeline  # noqa: E402
+from rag.review import GradedAnswer, Verdict  # noqa: E402
+from rag.sheet import Item  # noqa: E402
 
 FESTIVE = date.today().month == 12
 
@@ -215,8 +239,8 @@ class BotTurn:
 def pipeline_version() -> str:
     # Streamlit Cloud applies a push without restarting the process, so st.cache_resource
     # would keep serving a pipeline built from the previous code and index.
-    files = [*sorted((ROOT / "rag").glob("*.py")), ROOT / "data" / "index" / "meta.json"]
-    return hashlib.sha256(b"".join(p.read_bytes() for p in files if p.is_file())).hexdigest()
+    meta = ROOT / "data" / "index" / "meta.json"
+    return rag_code_version() + hashlib.sha256(meta.read_bytes() if meta.is_file() else b"").hexdigest()
 
 
 @st.cache_resource(max_entries=1, show_spinner="Đang nạp dữ liệu SGK và mô hình nhận diện hình...")
