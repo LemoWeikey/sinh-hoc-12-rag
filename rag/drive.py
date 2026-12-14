@@ -69,37 +69,21 @@ def list_grade_images(settings: Settings) -> dict[int, dict[str, str]]:
     return by_grade
 
 
-def _write_atomic(dest: Path, data: bytes, check) -> None:
+def _download_image(dest: Path, file_id: str) -> None:
     part = dest.with_name(dest.name + ".part")
-    part.write_bytes(data)
+    part.write_bytes(_fetch(DOWNLOAD_URL.format(id=file_id)))
     try:
-        check(part)
+        with Image.open(part) as img:
+            img.verify()
     except Exception:
         part.unlink(missing_ok=True)
         raise
     os.replace(part, dest)
 
 
-def _check_xlsx(path: Path) -> None:
-    if not path.read_bytes().startswith(b"PK"):
-        raise RuntimeError("File tải về không phải xlsx (Drive trả về trang HTML?).")
-
-
-def _check_image(path: Path) -> None:
-    with Image.open(path) as img:
-        img.verify()
-
-
-def _download_image(dest: Path, file_id: str) -> None:
-    _write_atomic(dest, _fetch(DOWNLOAD_URL.format(id=file_id)), _check_image)
-
-
 def sync(settings: Settings | None = None) -> SyncReport:
     settings = settings or Settings()
     settings.images_dir.mkdir(parents=True, exist_ok=True)
-
-    _write_atomic(settings.xlsx_path, _fetch(DOWNLOAD_URL.format(id=settings.xlsx_file_id)), _check_xlsx)
-    print(f"Đã tải {settings.xlsx_path.name} ({settings.xlsx_path.stat().st_size:,} byte).")
 
     by_grade = list_grade_images(settings)
     todo = {

@@ -28,7 +28,6 @@ def parse_grades(raw: str) -> tuple[int, ...]:
 class Settings:
     root: Path = ROOT
 
-    xlsx_file_id: str = "1_akSgVALoJWOaG-Th28Q9Ifafc6seNDc"
     drive_root_folder_id: str = "1MeKGxSsYP7kOy_4KeacdWx3fFUiifWUT"
     grades: tuple[int, ...] = field(default_factory=lambda: parse_grades(_env("RAG_GRADES", ",".join(map(str, ALL_GRADES)))))
 
@@ -59,7 +58,7 @@ class Settings:
 
     @property
     def xlsx_path(self) -> Path:
-        return self.raw_dir / "Data_sheet.xlsx"
+        return Path(os.getenv("RAG_XLSX") or self.raw_dir / "Data_sheet_L7-12_QA.xlsx")
 
     @property
     def images_dir(self) -> Path:
