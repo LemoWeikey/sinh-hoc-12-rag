@@ -51,6 +51,7 @@ class Settings:
     preset_q_min: float = 0.75
     preset_img_min: float = 0.70
     preset_img_margin: float = 0.05
+    review_kw_min: float = 0.35
 
     @property
     def raw_dir(self) -> Path:

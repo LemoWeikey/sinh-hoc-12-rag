@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Sequence
 
 import numpy as np
 from PIL import UnidentifiedImageError
@@ -16,6 +16,7 @@ from PIL import UnidentifiedImageError
 from rag.config import ALL_GRADES, Settings
 from rag.encoders import decode_rgb, get_encoders
 from rag.index import Index, IndexStale
+from rag.review import GradedAnswer, grade
 from rag.sheet import Item
 
 NO_SOURCE_TEXT = "Không có nguồn trong dữ liệu để trả lời câu hỏi này."
@@ -285,6 +286,9 @@ class RagPipeline:
         if not reply["answerable"] or not text:
             return Answer(AnswerKind.NO_SOURCE, NO_SOURCE_TEXT, retrieval, None, review_item, timings)
         return Answer(AnswerKind.GENERATED, text, retrieval, None, review_item, timings)
+
+    def grade_review(self, item: Item, answers: Sequence[str]) -> list[GradedAnswer]:
+        return grade(self.encoders, self.settings, item.review, answers)
 
 
 ANSWER_LABELS = {
