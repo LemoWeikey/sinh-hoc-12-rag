@@ -13,6 +13,8 @@ from PIL import UnidentifiedImageError
 from rag.config import ROOT
 from rag.index import BUILD_HINT, IndexNotBuilt, IndexStale
 from rag.pipeline import Answer, AnswerKind, RagPipeline
+from rag.review import GradedAnswer, Verdict
+from rag.sheet import Item
 
 st.set_page_config(page_title="Sinh học 7–12 · Hỏi qua hình", page_icon="🧬", layout="centered")
 
@@ -115,6 +117,12 @@ header[data-testid="stHeader"] { background: transparent; }
 .st-key-grade-bar button[kind="segmented_controlActive"] { background: #198754; border-color: #198754; }
 .st-key-grade-bar button[kind="segmented_controlActive"] p { color: #fff; }
 .st-key-toolbar { margin-bottom: .2rem; }
+[class*="st-key-review-panel-"] {
+  background: #f7fcf9; border: 1px solid #d5ecdf; border-radius: 16px; padding: 14px 16px 6px; margin-top: .4rem;
+}
+[class*="st-key-review-result-"] {
+  background: #fff; border-left: 4px solid #8fd3b0; border-radius: 10px; padding: 8px 12px; margin-bottom: .6rem;
+}
 .st-key-toolbar [data-testid="stCaptionContainer"] { padding-top: .45rem; }
 </style>
 """
@@ -125,7 +133,8 @@ WELCOME = (
     "2. Bấm **📎** trong ô chat bên dưới để gửi một hình trong SGK (chụp thẳng, rõ chữ).\n"
     "3. Gõ câu hỏi về hình đó rồi nhấn **Enter**.\n\n"
     "Mình sẽ tìm đúng hình trong SGK của lớp đã chọn và trả lời dựa trên phần giải thích của bài. "
-    "Hỏi tiếp về cùng hình thì không cần gửi lại hình. Đổi lớp thì áp dụng từ câu hỏi kế tiếp."
+    "Hỏi tiếp về cùng hình thì không cần gửi lại hình. Đổi lớp thì áp dụng từ câu hỏi kế tiếp. "
+    "Khi mình nhận ra hình, bấm **📝 Ôn tập mở rộng** dưới câu trả lời để làm thêm vài câu hỏi và được chấm ngay."
 )
 NEED_GRADE = "Em chọn **lớp** ở thanh phía trên trước nhé, mình cần biết lớp để tìm đúng bài."
 NEED_IMAGE = "Em bấm **📎** để gửi một hình trong SGK trước nhé, mình cần hình để tìm đúng bài."
@@ -135,6 +144,12 @@ ANSWER_BADGES = {
     AnswerKind.GENERATED: ("deep", "📖 Tóm tắt từ phần giải thích"),
     AnswerKind.NO_SOURCE: ("none", "🚫 Không có nguồn"),
 }
+VERDICT_BADGES = {
+    Verdict.CORRECT: ":green-badge[Đúng]",
+    Verdict.PARTIAL: ":orange-badge[Gần đúng]",
+    Verdict.INCORRECT: ":red-badge[Chưa đúng]",
+}
+MISSING_KEYWORDS_SHOWN = 6
 
 
 # Streamlit re-executes this script on every interaction, redefining these classes; turns kept in
@@ -234,6 +249,49 @@ def render_answer(answer: Answer, items: dict) -> None:
     st.caption(f"⏱ {answer.timings['total']:.1f} giây")
 
 
+def toggle_review(key: str) -> None:
+    st.session_state.review_open ^= {key}
+
+
+def render_graded(result: GradedAnswer) -> None:
+    kw = result.keywords
+    line = f"{VERDICT_BADGES[result.final]} Từ khoá khớp: {len(kw.matched)}/{len(kw.keywords)}"
+    missing = [word for word in kw.keywords if word not in kw.matched][:MISSING_KEYWORDS_SHOWN]
+    if missing:
+        line += f" · còn thiếu: {', '.join(missing)}"
+    st.markdown(line)
+    st.markdown(f"💬 {result.comment}")
+    st.markdown(f"**Đáp án tham khảo:** {result.pair.answer}")
+
+
+def render_review(pipeline: RagPipeline, item: Item, key: str) -> None:
+    graded = st.session_state.review_graded.get(key)
+    with st.container(key=f"review-panel-{key}"):
+        st.markdown(f"**📝 Ôn tập mở rộng** · {len(item.review)} câu")
+        with st.form(f"review-form-{key}", border=False):
+            answers = []
+            for i, pair in enumerate(item.review):
+                st.markdown(f"**Câu {i + 1}.** {pair.question}")
+                answers.append(
+                    st.text_area(
+                        f"Câu {i + 1}", key=f"review-answer-{key}-{i}", placeholder="Em trả lời ở đây…", label_visibility="collapsed"
+                    )
+                )
+                if graded:
+                    with st.container(key=f"review-result-{key}-{i}"):
+                        render_graded(graded[i])
+            submitted = st.form_submit_button("✅ Chấm bài", type="primary")
+    if not submitted:
+        return
+    try:
+        with st.spinner("Đang chấm bài..."):
+            st.session_state.review_graded[key] = pipeline.grade_review(item, answers)
+    except Exception as exc:
+        st.error(f"Không chấm được: {type(exc).__name__}: {exc}")
+        return
+    st.rerun()
+
+
 def attachment_line(turn: UserTurn) -> str:
     parts = []
     if not turn.image and turn.image_name:
@@ -243,7 +301,7 @@ def attachment_line(turn: UserTurn) -> str:
     return " · ".join(parts)
 
 
-def render_turn(index: int, turn: UserTurn | BotTurn, items: dict) -> None:
+def render_turn(index: int, turn: UserTurn | BotTurn, pipeline: RagPipeline) -> None:
     if turn.role == "user":
         with st.container(key=f"user-{index}"), st.chat_message("user", avatar=USER_AVATAR):
             if turn.image:
@@ -255,12 +313,17 @@ def render_turn(index: int, turn: UserTurn | BotTurn, items: dict) -> None:
                 st.markdown(turn.text)
         return
     with st.container(key=f"bot-{index}"), st.chat_message("assistant", avatar=BOT_AVATAR):
-        render_bot_body(turn, items, str(index))
+        render_bot_body(turn, pipeline, str(index))
 
 
-def render_bot_body(turn: BotTurn, items: dict, key: str) -> None:
+def render_bot_body(turn: BotTurn, pipeline: RagPipeline, key: str) -> None:
     if turn.answer:
-        render_answer(turn.answer, items)
+        render_answer(turn.answer, pipeline.items)
+        item = turn.answer.review_item
+        if item:
+            st.button("📝 Ôn tập mở rộng", key=f"review-toggle-{key}", on_click=toggle_review, args=(key,))
+            if key in st.session_state.review_open:
+                render_review(pipeline, item, key)
     elif turn.error:
         st.error(turn.error)
     else:
@@ -300,6 +363,8 @@ def main() -> None:
 
     grade = grade_picker(pipeline.grades)
     history: list[UserTurn | BotTurn] = st.session_state.setdefault("history", [])
+    st.session_state.setdefault("review_open", set())
+    st.session_state.setdefault("review_graded", {})
     if history:
         with st.container(key="toolbar", horizontal=True, horizontal_alignment="distribute"):
             current = st.session_state.get("image")
@@ -307,12 +372,14 @@ def main() -> None:
             if st.button("🔄 Cuộc trò chuyện mới", type="tertiary"):
                 st.session_state.history = []
                 st.session_state.pop("image", None)
+                st.session_state.review_open = set()
+                st.session_state.review_graded = {}
                 st.rerun()
 
     with st.container(key="bot-welcome"), st.chat_message("assistant", avatar=BOT_AVATAR):
         st.markdown(WELCOME)
     for index, turn in enumerate(history):
-        render_turn(index, turn, pipeline.items)
+        render_turn(index, turn, pipeline)
 
     prompt = st.chat_input("Hỏi về hình trong SGK… (bấm 📎 để gửi hình)", accept_file=True, file_type=IMAGE_TYPES)
     if not prompt:
@@ -324,13 +391,13 @@ def main() -> None:
     current = st.session_state.get("image")
     user = UserTurn(text, upload.getvalue() if upload else None, current[1] if current else None, grade)
     history.append(user)
-    render_turn(len(history) - 1, user, pipeline.items)
+    render_turn(len(history) - 1, user, pipeline)
 
     index = len(history)
     with st.container(key=f"bot-{index}"), st.chat_message("assistant", avatar=BOT_AVATAR):
         with st.spinner("Đang tìm hình khớp và đọc phần giải thích..."):
             bot = respond(pipeline, text, current, grade)
-        render_bot_body(bot, pipeline.items, str(index))
+        render_bot_body(bot, pipeline, str(index))
     history.append(bot)
 
 
