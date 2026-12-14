@@ -18,26 +18,37 @@ from rag.encoders import decode_rgb, get_encoders
 from rag.index import Index, IndexStale
 from rag.sheet import Item
 
-EXPLANATION_SNIPPET_CHARS = 500
+NO_SOURCE_TEXT = "Không có nguồn trong dữ liệu để trả lời câu hỏi này."
 
 SYSTEM_PROMPT = (
-    "Bạn là gia sư môn Sinh học (KHTN/Sinh học lớp 7–12). Trả lời câu hỏi của học sinh về hình được gửi kèm, CHỈ dựa trên NGỮ CẢNH bên dưới.\n"
-    "- Bộ dữ liệu không có cột đáp án riêng: đáp án nằm trong phần GIẢI THÍCH. Hãy rút câu trả lời từ đó và trình bày theo hai phần:\n"
-    "  **Trả lời:** 1-3 câu đi thẳng vào câu hỏi.\n"
-    "  **Giải thích chi tiết:** trình bày đầy đủ mọi ý trong phần giải thích có liên quan đến câu hỏi, giữ nguyên thuật ngữ, số liệu, ví dụ; không tóm lược làm mất ý; dùng gạch đầu dòng.\n"
-    "- TUYỆT ĐỐI không thêm kiến thức ngoài ngữ cảnh, không suy diễn thêm, không tự nêu nguyên nhân, cơ chế, số liệu hay ví dụ mà ngữ cảnh không có.\n"
-    "- Hình chỉ dùng để xác định học sinh đang hỏi phần nào của phần giải thích. Được nhắc lại chữ, nhãn, kí hiệu nhìn thấy trong hình, khi đó ghi \"(đọc từ hình)\" ngay sau câu và không gắn mã mục.\n"
-    "- Nếu ngữ cảnh không đủ để trả lời một phần hay toàn bộ câu hỏi, nói rõ \"Phần giải thích trong dữ liệu chưa đề cập ...\" và không tự trả lời phần đó.\n"
-    "- Ưu tiên phần 1 (GIẢI THÍCH LIÊN QUAN). Phần 2 (CÂU HỎI TƯƠNG TỰ) chỉ để tham khảo.\n"
-    "- Chỉ gắn mã mục dạng [L12-r0012] sau câu có nội dung lấy từ NGỮ CẢNH. Không tự bịa mã mục.\n"
-    "- Mỗi mục ngữ cảnh ghi kèm ảnh gốc và độ khớp với hình học sinh gửi. Khi các mục nói về các hình khác nhau, dựa vào mục ghi KHỚP NHẤT để xác định hình học sinh đang hỏi.\n"
-    "- Trả lời bằng tiếng Việt, có cấu trúc, không chào hỏi và không mời hỏi thêm ở cuối."
+    "Bạn là gia sư Sinh học lớp 7–12. Trả lời câu hỏi của học sinh về hình gửi kèm, CHỈ dựa trên NGỮ CẢNH bên dưới "
+    "(phần giải thích, tri thức gợi ý và các câu hỏi ngắn tương tự kèm đáp).\n"
+    "- answer là MỘT đoạn văn ngắn 2–4 câu, đi thẳng vào câu hỏi, đủ ý thì dừng. Không tiêu đề, không gạch đầu dòng, "
+    "không chào hỏi, không thêm phần giải thích chi tiết.\n"
+    "- Không thêm kiến thức, nguyên nhân, số liệu hay ví dụ nào mà ngữ cảnh không có.\n"
+    "- Ngữ cảnh không chứa câu trả lời: answerable=false, answer để trống.\n"
+    "- Ngữ cảnh chỉ trả lời được một phần: trả lời phần đó và nói rõ phần còn lại \"không có nguồn\".\n"
+    "- Hình chỉ để biết học sinh đang hỏi phần nào. Được nhắc lại chữ, nhãn đọc từ hình, khi đó ghi \"(đọc từ hình)\" ngay sau.\n"
+    "- Mỗi mục ngữ cảnh ghi ảnh gốc và độ khớp với hình học sinh gửi. Ưu tiên mục ghi KHỚP NHẤT.\n"
+    "- Không ghi mã mục như [L12-r0012] vào câu trả lời. Trả lời bằng tiếng Việt."
 )
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {"answerable": {"type": "boolean"}, "answer": {"type": "string"}},
+    "required": ["answerable", "answer"],
+    "additionalProperties": False,
+}
 
 
 class Route(str, Enum):
     PRESET = "preset"
     EXPLANATION = "explanation"
+
+
+class AnswerKind(str, Enum):
+    PRESET = "preset"
+    GENERATED = "generated"
+    NO_SOURCE = "no_source"
 
 
 @dataclass(frozen=True)
@@ -59,6 +70,7 @@ class Candidate:
 class QuestionHit:
     item_id: str
     question: str
+    answer: str
     score: float
 
 
@@ -85,10 +97,11 @@ class Retrieval:
 
 @dataclass(frozen=True)
 class Answer:
-    route: Route
+    kind: AnswerKind
     text: str
     retrieval: Retrieval
-    preset_item: Item | None
+    matched_item: Item | None
+    review_item: Item | None
     timings: dict[str, float]
 
 
@@ -115,17 +128,11 @@ def build_prompt(question: str, retrieval: Retrieval, items: dict[str, Item]) ->
         rank, score = image_rank[image]
         return f"[{item_id} | ảnh {image} | khớp hình {score:.2f}{' | KHỚP NHẤT' if rank == 0 else ''}]"
 
-    covered = {hit.item_id for hit in retrieval.chunk_hits}
-    explanations = "\n\n".join(f"{tag(hit.item_id)} {hit.text}" for hit in retrieval.chunk_hits)
-    similar = []
-    for hit in retrieval.question_hits:
-        lines = [f"{tag(hit.item_id)} Hỏi: {hit.question}"]
-        if hit.item_id not in covered:
-            lines.append(f"Đáp: {items[hit.item_id].explanation[:EXPLANATION_SNIPPET_CHARS]}")
-        similar.append("\n".join(lines))
+    knowledge = "\n\n".join(f"{tag(hit.item_id)} {hit.text}" for hit in retrieval.chunk_hits)
+    similar = "\n\n".join(f"{tag(hit.item_id)} Hỏi: {hit.question}\nĐáp: {hit.answer}" for hit in retrieval.question_hits)
     return (
-        f"GIẢI THÍCH LIÊN QUAN (ưu tiên 1)\n{explanations}\n\n"
-        f"CÂU HỎI TƯƠNG TỰ TRONG BỘ DỮ LIỆU (ưu tiên 2)\n" + "\n\n".join(similar) + "\n\n"
+        f"GIẢI THÍCH VÀ TRI THỨC GỢI Ý LIÊN QUAN\n{knowledge}\n\n"
+        f"CÂU HỎI NGẮN TƯƠNG TỰ\n{similar}\n\n"
         f"CÂU HỎI CỦA HỌC SINH\n{question}"
     )
 
@@ -212,10 +219,10 @@ class RagPipeline:
             for i in _top(mask_grade(chunk_scores, self._chunk_grade, grade), s.top_k_chunks)
         ]
         question_scores = q_scores + s.chunk_img_weight * q_img_scores
-        question_hits = [
-            QuestionHit(idx.q_item_ids[i], self.items[idx.q_item_ids[i]].question or "", float(question_scores[i]))
-            for i in _top(mask_grade(question_scores, self._q_grade, grade), s.top_k_questions)
-        ]
+        question_hits = []
+        for i in _top(mask_grade(question_scores, self._q_grade, grade), s.top_k_questions):
+            item = self.items[idx.q_item_ids[i]]
+            question_hits.append(QuestionHit(item.id, item.short_question, item.short_answer, float(question_scores[i])))
         return _Ranking(image_hits, candidates, question_hits, chunk_hits, route, preset_item_id)
 
     def retrieve(self, image: bytes, question: str, grade: int | None = None) -> Retrieval:
@@ -251,35 +258,60 @@ class RagPipeline:
             },
         )
 
+    def _review_item(self, retrieval: Retrieval) -> Item | None:
+        if retrieval.preset_item_id is not None:
+            item = self.items[retrieval.preset_item_id]
+        elif retrieval.chunk_hits:
+            item = self.items[retrieval.chunk_hits[0].item_id]
+            image_scores = {hit.image: hit.score for hit in retrieval.image_hits}
+            if image_scores.get(item.image, -np.inf) < self.settings.preset_img_min:
+                return None
+        else:
+            return None
+        return item if item.review else None
+
     def answer(self, image: bytes, question: str, grade: int | None = None) -> Answer:
         retrieval = self.retrieve(image, question, grade)
         timings = dict(retrieval.timings)
-        if retrieval.route is Route.PRESET:
+        review_item = self._review_item(retrieval)
+        if retrieval.route == Route.PRESET:
             item = self.items[retrieval.preset_item_id]
             timings["total"] = timings["retrieve"]
-            return Answer(Route.PRESET, item.explanation, retrieval, item, timings)
+            return Answer(AnswerKind.PRESET, item.short_answer, retrieval, item, review_item, timings)
         prompt = build_prompt(question.strip(), retrieval, self.items)
-        text, timings["generate"] = _timed(self.encoders.generate, image, SYSTEM_PROMPT, prompt)
+        reply, timings["generate"] = _timed(self.encoders.chat_json, SYSTEM_PROMPT, prompt, ANSWER_SCHEMA, image)
         timings["total"] = timings["retrieve"] + timings["generate"]
-        return Answer(Route.EXPLANATION, text, retrieval, None, timings)
+        text = reply["answer"].strip()
+        if not reply["answerable"] or not text:
+            return Answer(AnswerKind.NO_SOURCE, NO_SOURCE_TEXT, retrieval, None, review_item, timings)
+        return Answer(AnswerKind.GENERATED, text, retrieval, None, review_item, timings)
+
+
+ANSWER_LABELS = {
+    AnswerKind.PRESET: "trả lời ngắn có sẵn",
+    AnswerKind.GENERATED: "tóm tắt từ phần giải thích",
+    AnswerKind.NO_SOURCE: "không có nguồn",
+}
 
 
 def _print_answer(answer: Answer, items: dict[str, Item]) -> None:
     r = answer.retrieval
-    label = "Trả lời sẵn từ bộ dữ liệu" if answer.route is Route.PRESET else "Sinh câu trả lời từ phần giải thích"
-    print(f"Tuyến: {answer.route.value} ({label})")
-    if answer.preset_item:
-        print(f"Mục khớp: {answer.preset_item.id} | {answer.preset_item.image} | Hỏi: {answer.preset_item.question}")
+    print(f"Kiểu trả lời: {answer.kind.value} ({ANSWER_LABELS[answer.kind]}), tuyến truy xuất: {r.route.value}")
+    if answer.matched_item:
+        m = answer.matched_item
+        print(f"Mục khớp: {m.id} | {m.image} | Hỏi ngắn: {m.short_question}")
     print("\nẢnh gần nhất:")
     for h in r.image_hits:
         print(f"  {h.image}  điểm={h.score:.3f}  dino={h.dino:.3f}  mô tả={h.caption:.3f}")
-    print("Ứng viên câu hỏi (trong top ảnh):")
+    print("Ứng viên câu hỏi ngắn (trong top ảnh):")
     for c in r.candidates:
-        print(f"  {c.item_id}  q={c.q_score:.3f}  ảnh={c.img_score:.3f}  {items[c.item_id].question}")
-    print("Đoạn giải thích gần nhất:")
+        print(f"  {c.item_id}  q={c.q_score:.3f}  ảnh={c.img_score:.3f}  {items[c.item_id].short_question}")
+    print("Đoạn giải thích và tri thức gợi ý gần nhất:")
     for h in r.chunk_hits:
         print(f"  {h.chunk_id}  {h.score:.3f}")
     print(f"\n{answer.text}\n")
+    if answer.review_item:
+        print(f"Ôn tập mở rộng: {answer.review_item.id}, {len(answer.review_item.review)} câu.")
     print("Thời gian (giây): " + ", ".join(f"{k}={v:.2f}" for k, v in answer.timings.items()))
 
 

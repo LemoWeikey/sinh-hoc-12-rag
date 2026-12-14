@@ -97,7 +97,7 @@ def main():
             continue
         a = pipe.answer((root / c["image"]).read_bytes(), c["question"], grade=GRADE)
         shown += 1
-        print(f"\n--- {c['id']} [{c['kind']}] route={a.route.value} kỳ vọng={c['expect_route']} dòng={c['expect_item']} "
+        print(f"\n--- {c['id']} [{c['kind']}] kiểu={a.kind.value} tuyến={a.retrieval.route.value} kỳ vọng={c['expect_route']} dòng={c['expect_item']} "
               f"thời gian={sum(a.timings.values()):.1f}s\nHỏi: {c['question']}\nĐáp: {a.text[:900]}")
 
 

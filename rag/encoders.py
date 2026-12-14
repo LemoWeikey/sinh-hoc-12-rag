@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import threading
 from functools import lru_cache
@@ -83,19 +84,23 @@ class Encoders:
             rows.extend(d.embedding for d in sorted(resp.data, key=lambda d: d.index))
         return _l2_normalize(np.array(rows))
 
-    def generate(self, image: bytes, system: str, user_text: str) -> str:
+    def chat_json(self, system: str, user_text: str, schema: dict, image: bytes | None = None) -> dict:
+        content = [{"type": "text", "text": user_text}]
+        if image is not None:
+            content.append(self._image_part(image))
         resp = self.client.chat.completions.create(
             model=self.settings.answer_model,
             **_effort(self.settings.answer_effort),
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": [{"type": "text", "text": user_text}, self._image_part(image)]},
-            ],
+            response_format={"type": "json_schema", "json_schema": {"name": "response", "schema": schema, "strict": True}},
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": content}],
         )
         text = (resp.choices[0].message.content or "").strip()
         if not text:
-            raise RuntimeError("Model trả về câu trả lời rỗng.")
-        return text
+            raise RuntimeError("Model trả về kết quả rỗng.")
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"Model trả về JSON không hợp lệ: {text[:200]}") from exc
 
     def load_dino(self):
         with self._dino_lock:

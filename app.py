@@ -12,7 +12,7 @@ from PIL import UnidentifiedImageError
 
 from rag.config import ROOT
 from rag.index import BUILD_HINT, IndexNotBuilt, IndexStale
-from rag.pipeline import Answer, RagPipeline, Route
+from rag.pipeline import Answer, AnswerKind, RagPipeline
 
 st.set_page_config(page_title="Sinh học 7–12 · Hỏi qua hình", page_icon="🧬", layout="centered")
 
@@ -97,12 +97,7 @@ header[data-testid="stHeader"] { background: transparent; }
 }
 .badge.fast { background: #e6f7ee; color: #0f5132; border: 1px solid #a8e0c3; }
 .badge.deep { background: #e7f3fb; color: #0b4a6f; border: 1px solid #b6dcf5; }
-.matched {
-  background: #f4fbf7; border-left: 4px solid #20c997; border-radius: 10px; padding: 10px 14px;
-  color: #234; margin-bottom: .8rem; font-size: .93rem;
-}
-.matched .meta { color: #5b7a6b; font-size: .8rem; margin-bottom: 2px; }
-[class*="st-key-hint-"] { background: #fff8e6; border-left: 4px solid #f0b429; border-radius: 12px; padding: 12px 16px; }
+.badge.none { background: #fdeeee; color: #842029; border: 1px solid #f3c4c8; }
 [data-testid="stExpander"] details { border-radius: 14px; border-color: #d5ecdf; background: #fbfefc; }
 [class*="st-key-bot-"] [data-testid="stCaptionContainer"] { color: #7b998a; }
 
@@ -135,6 +130,11 @@ WELCOME = (
 NEED_GRADE = "Em chọn **lớp** ở thanh phía trên trước nhé, mình cần biết lớp để tìm đúng bài."
 NEED_IMAGE = "Em bấm **📎** để gửi một hình trong SGK trước nhé, mình cần hình để tìm đúng bài."
 GOT_IMAGE = "Đã nhận hình 👍 Em muốn hỏi gì về hình này?"
+ANSWER_BADGES = {
+    AnswerKind.PRESET: ("fast", "⚡ Trả lời ngắn có sẵn"),
+    AnswerKind.GENERATED: ("deep", "📖 Tóm tắt từ phần giải thích"),
+    AnswerKind.NO_SOURCE: ("none", "🚫 Không có nguồn"),
+}
 
 
 # Streamlit re-executes this script on every interaction, redefining these classes; turns kept in
@@ -213,33 +213,24 @@ def clean_answer(text: str) -> str:
     return FROM_IMAGE.sub(" :gray-badge[đọc từ hình]", CITATION.sub("", text))
 
 
-def render_answer(answer: Answer, items: dict, key: str) -> None:
-    item = answer.preset_item
+def render_answer(answer: Answer, items: dict) -> None:
+    css, label = ANSWER_BADGES[answer.kind]
+    st.markdown(f'<span class="badge {css}">{label}</span>', unsafe_allow_html=True)
     # == not `is`: Streamlit purges project modules when any file changes, while the cached pipeline
-    # keeps returning members of the old Route class.
-    if answer.route == Route.PRESET:
-        st.markdown('<span class="badge fast">⚡ Trả lời nhanh · khớp câu hỏi trong SGK</span>', unsafe_allow_html=True)
-        st.markdown(
-            f'<div class="matched"><div class="meta">📘 {html.escape(item.topic)}</div>{html.escape(item.question)}</div>',
-            unsafe_allow_html=True,
-        )
-        st.markdown(answer.text.replace("\n", "  \n"))
-        if item.hint:
-            with st.container(key=f"hint-{key}"):
-                st.markdown("**🌱 Tri thức gợi ý**")
-                st.markdown(item.hint.replace("\n", "  \n"))
-    else:
-        st.markdown('<span class="badge deep">🧠 Giải thích từ tài liệu SGK</span>', unsafe_allow_html=True)
-        st.markdown(clean_answer(answer.text))
+    # keeps returning members of the old AnswerKind class.
+    if answer.kind == AnswerKind.PRESET:
+        st.caption(f"Khớp câu hỏi: {answer.matched_item.short_question}")
+    st.markdown(clean_answer(answer.text).replace("\n", "  \n"))
 
-    with st.expander("📚 Nguồn trong SGK"):
-        seen: set[str] = set()
-        for hit in answer.retrieval.chunk_hits:
-            if hit.item_id in seen:
-                continue
-            seen.add(hit.item_id)
-            st.markdown(f"**{items[hit.item_id].topic}**")
-            st.caption(hit.text)
+    if answer.kind != AnswerKind.NO_SOURCE:
+        with st.expander("📚 Nguồn trong SGK"):
+            seen: set[str] = set()
+            for hit in answer.retrieval.chunk_hits:
+                if hit.item_id in seen:
+                    continue
+                seen.add(hit.item_id)
+                st.markdown(f"**{items[hit.item_id].topic}**")
+                st.caption(hit.text)
     st.caption(f"⏱ {answer.timings['total']:.1f} giây")
 
 
@@ -269,7 +260,7 @@ def render_turn(index: int, turn: UserTurn | BotTurn, items: dict) -> None:
 
 def render_bot_body(turn: BotTurn, items: dict, key: str) -> None:
     if turn.answer:
-        render_answer(turn.answer, items, key)
+        render_answer(turn.answer, items)
     elif turn.error:
         st.error(turn.error)
     else:
