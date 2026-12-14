@@ -11,6 +11,7 @@ import openpyxl
 MAX_CHUNK_CHARS = 700
 MAX_LINE_CHARS = 900
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+NUMBERED_MARKER = re.compile(r"^\s*\d+[.)]\s+", re.M)
 
 COL_TOPIC = "Chủ đề"
 COL_PAGE = "Trang hoặc URL nguồn"
@@ -18,8 +19,29 @@ COL_IMAGE = "Thư mục ảnh trên Drive"
 COL_QUESTION = "Câu hỏi"
 COL_EXPLANATION = "Giải thích"
 COL_HINT = "Tri thức gợi ý"
-REQUIRED_COLUMNS = (COL_TOPIC, COL_PAGE, COL_IMAGE, COL_QUESTION, COL_EXPLANATION, COL_HINT)
+COL_SHORT_QUESTION = "Câu hỏi ngắn"
+COL_SHORT_ANSWER = "Trả lời ngắn"
+COL_REVIEW_QUESTIONS = "Câu hỏi mở rộng"
+COL_REVIEW_ANSWERS = "Trả lời mở rộng"
+REQUIRED_COLUMNS = (
+    COL_TOPIC,
+    COL_PAGE,
+    COL_IMAGE,
+    COL_QUESTION,
+    COL_EXPLANATION,
+    COL_HINT,
+    COL_SHORT_QUESTION,
+    COL_SHORT_ANSWER,
+    COL_REVIEW_QUESTIONS,
+    COL_REVIEW_ANSWERS,
+)
 FIRST_DATA_ROW = 3
+
+
+@dataclass(frozen=True)
+class ReviewPair:
+    question: str
+    answer: str
 
 
 @dataclass(frozen=True)
@@ -32,6 +54,13 @@ class Item:
     question: str | None
     explanation: str
     hint: str | None
+    short_question: str | None
+    short_answer: str | None
+    review: tuple[ReviewPair, ...]
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Item":
+        return cls(**{**data, "review": tuple(ReviewPair(**pair) for pair in data["review"])})
 
 
 @dataclass(frozen=True)
@@ -53,6 +82,13 @@ def _page(value: object) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return _text(value) or ""
+
+
+def _numbered(value: object) -> list[str]:
+    text = _text(value)
+    if text is None:
+        return []
+    return [part.strip() for part in NUMBERED_MARKER.split(text) if part.strip()]
 
 
 def _header_columns(ws) -> dict[str, int]:
@@ -86,6 +122,18 @@ def _sheet_items(ws, grade: int) -> list[Item]:
         if image is None or explanation is None:
             print(f"Bỏ qua {ws.title} dòng {excel_row}: thiếu tên ảnh hoặc phần giải thích (đang nhập dở?).", file=sys.stderr)
             continue
+        short_question, short_answer = _text(get(COL_SHORT_QUESTION)), _text(get(COL_SHORT_ANSWER))
+        if (short_question is None) != (short_answer is None):
+            print(f"Bỏ câu hỏi ngắn ở {ws.title} dòng {excel_row}: thiếu câu hỏi ngắn hoặc trả lời ngắn.", file=sys.stderr)
+            short_question = short_answer = None
+        review_questions, review_answers = _numbered(get(COL_REVIEW_QUESTIONS)), _numbered(get(COL_REVIEW_ANSWERS))
+        if len(review_questions) != len(review_answers):
+            print(
+                f"Bỏ ôn tập mở rộng ở {ws.title} dòng {excel_row}: "
+                f"{len(review_questions)} câu hỏi nhưng {len(review_answers)} câu trả lời.",
+                file=sys.stderr,
+            )
+            review_questions = review_answers = []
         items.append(
             Item(
                 id=f"L{grade}-r{excel_row:04d}",
@@ -96,6 +144,9 @@ def _sheet_items(ws, grade: int) -> list[Item]:
                 question=_text(get(COL_QUESTION)),
                 explanation=explanation,
                 hint=_text(get(COL_HINT)),
+                short_question=short_question,
+                short_answer=short_answer,
+                review=tuple(ReviewPair(q, a) for q, a in zip(review_questions, review_answers)),
             )
         )
     return items
