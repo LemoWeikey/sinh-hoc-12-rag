@@ -4,8 +4,10 @@ import hashlib
 import hmac
 import html
 import os
+import random
 import re
 from dataclasses import dataclass
+from datetime import date
 
 import streamlit as st
 from PIL import UnidentifiedImageError
@@ -16,14 +18,52 @@ from rag.pipeline import Answer, AnswerKind, RagPipeline
 from rag.review import GradedAnswer, Verdict
 from rag.sheet import Item
 
-st.set_page_config(page_title="Sinh học 7–12 · Hỏi qua hình", page_icon="🧬", layout="centered")
+FESTIVE = date.today().month == 12
+
+st.set_page_config(page_title="Sinh học 7–12 · Hỏi qua hình", page_icon="🎄" if FESTIVE else "🧬", layout="centered")
 
 CITATION = re.compile(r"\s*\[L\d{1,2}-r\d{4}[^\]]*\]")
 FROM_IMAGE = re.compile(r"\s*\(đọc từ hình\)")
 IMAGE_TYPES = ["png", "jpg", "jpeg", "webp"]
 DEFAULT_GRADE = 12
 USER_AVATAR = "🧑‍🎓"
-BOT_AVATAR = "🧬"
+BOT_AVATAR = "🎅" if FESTIVE else "🧬"
+MUSIC_PATH = ROOT / "assets" / "jingle_bells.mp3"
+SNOWFLAKES = 28
+
+FESTIVE_CSS = """
+<style>
+.hero.festive { background: linear-gradient(135deg, #0f5132 0%, #146c43 48%, #b02a37 100%); padding-top: 34px; }
+.hero .lights { position: absolute; top: 0; left: 14px; right: 14px; height: 20px; display: flex; justify-content: space-between; z-index: 2; }
+.hero .lights::before { content: ""; position: absolute; top: 6px; left: 0; right: 0; height: 2px; background: rgba(255, 255, 255, .35); }
+.hero .lights span {
+  width: 9px; height: 13px; margin-top: 5px; border-radius: 50% 50% 45% 45%;
+  background: currentColor; box-shadow: 0 0 10px 2px currentColor; animation: twinkle 1.8s ease-in-out infinite;
+}
+.hero .lights span:nth-child(4n+1) { color: #ff6b6b; }
+.hero .lights span:nth-child(4n+2) { color: #ffd43b; animation-delay: .45s; }
+.hero .lights span:nth-child(4n+3) { color: #69db7c; animation-delay: .9s; }
+.hero .lights span:nth-child(4n+4) { color: #74c0fc; animation-delay: 1.35s; }
+@keyframes twinkle { 50% { opacity: .3; box-shadow: none; } }
+
+/* The snow sits inside the block container, so -1 within its stacking context paints it under the chat bubbles. */
+.snow { position: fixed; inset: 0; pointer-events: none; z-index: -1; overflow: hidden; }
+.block-container { position: relative; z-index: 1; }
+.snow span { position: absolute; top: -4vh; color: #a9d3ec; text-shadow: 0 0 6px #fff; animation: fall-left linear infinite; }
+.snow span:nth-child(3n) { animation-name: fall-right; }
+.snow span:nth-child(3n+1) { animation-name: fall-straight; }
+@keyframes fall-left { to { transform: translate(-40px, 108vh) rotate(300deg); } }
+@keyframes fall-right { to { transform: translate(40px, 108vh) rotate(-300deg); } }
+@keyframes fall-straight { to { transform: translate(0, 108vh) rotate(180deg); } }
+@media (prefers-reduced-motion: reduce) { .snow { display: none; } .hero .lights span { animation: none; } }
+
+.st-key-music-bar {
+  background: #fff; border: 1px solid #f1c9cd; border-radius: 16px; padding: 6px 16px; margin-bottom: .8rem;
+  box-shadow: 0 10px 24px -20px rgba(176, 42, 55, .6);
+}
+.st-key-music-bar [data-testid="stAudio"] { flex: 1 1 240px; min-width: 200px; }
+</style>
+"""
 
 CSS = """
 <style>
@@ -100,6 +140,7 @@ header[data-testid="stHeader"] { background: transparent; }
 .badge.fast { background: #e6f7ee; color: #0f5132; border: 1px solid #a8e0c3; }
 .badge.deep { background: #e7f3fb; color: #0b4a6f; border: 1px solid #b6dcf5; }
 .badge.none { background: #fdeeee; color: #842029; border: 1px solid #f3c4c8; }
+.badge.chat { background: #fff4e6; color: #8a4b08; border: 1px solid #ffd8a8; }
 [data-testid="stExpander"] details { border-radius: 14px; border-color: #d5ecdf; background: #fbfefc; }
 [class*="st-key-bot-"] [data-testid="stCaptionContainer"] { color: #7b998a; }
 
@@ -128,21 +169,21 @@ header[data-testid="stHeader"] { background: transparent; }
 """
 
 WELCOME = (
-    "**Chào em 👋 Mình là trợ lý Sinh học lớp 7–12.**\n\n"
+    f"**Chào em 👋{' Giáng sinh an lành 🎄' if FESTIVE else ''} Mình là trợ lý Sinh học lớp 7–12.**\n\n"
     "1. Chọn **lớp** em đang hỏi ở thanh phía trên.\n"
-    "2. Bấm **📎** trong ô chat bên dưới để gửi một hình trong SGK (chụp thẳng, rõ chữ).\n"
+    "2. Bấm **📎** trong ô chat bên dưới để gửi một hình trong SGK (chụp thẳng, rõ chữ). Không có hình thì gõ câu hỏi luôn cũng được.\n"
     "3. Gõ câu hỏi về hình đó rồi nhấn **Enter**.\n\n"
     "Mình sẽ tìm đúng hình trong SGK của lớp đã chọn và trả lời dựa trên phần giải thích của bài. "
     "Hỏi tiếp về cùng hình thì không cần gửi lại hình. Đổi lớp thì áp dụng từ câu hỏi kế tiếp. "
     "Khi mình nhận ra hình, bấm **📝 Ôn tập mở rộng** dưới câu trả lời để làm thêm vài câu hỏi và được chấm ngay."
 )
 NEED_GRADE = "Em chọn **lớp** ở thanh phía trên trước nhé, mình cần biết lớp để tìm đúng bài."
-NEED_IMAGE = "Em bấm **📎** để gửi một hình trong SGK trước nhé, mình cần hình để tìm đúng bài."
 GOT_IMAGE = "Đã nhận hình 👍 Em muốn hỏi gì về hình này?"
 ANSWER_BADGES = {
     AnswerKind.PRESET: ("fast", "⚡ Trả lời ngắn có sẵn"),
     AnswerKind.GENERATED: ("deep", "📖 Tóm tắt từ phần giải thích"),
     AnswerKind.NO_SOURCE: ("none", "🚫 Không có nguồn"),
+    AnswerKind.CHITCHAT: ("chat", "💬 Trò chuyện"),
 }
 VERDICT_BADGES = {
     Verdict.CORRECT: ":green-badge[Đúng]",
@@ -186,17 +227,43 @@ def load_pipeline(version: str) -> RagPipeline:
 
 
 def hero() -> None:
+    lights = '<div class="lights" aria-hidden="true">' + "<span></span>" * 16 + "</div>" if FESTIVE else ""
+    eyebrow = "🎄 GIÁNG SINH AN LÀNH · SINH HỌC LỚP 7–12" if FESTIVE else "🌿 SINH HỌC LỚP 7–12 · SGK CÁNH DIỀU"
     st.markdown(
-        """
-<div class="hero">
-  <div class="eyebrow">🌿 SINH HỌC LỚP 7–12 · SGK CÁNH DIỀU</div>
+        f"""
+<div class="hero{' festive' if FESTIVE else ''}">
+  {lights}
+  <div class="eyebrow">{eyebrow}</div>
   <h1>Hỏi đáp qua hình ảnh</h1>
   <p>Gửi một hình trong sách giáo khoa kèm câu hỏi. Trợ lý tìm đúng hình trong SGK
   rồi trả lời dựa trên phần giải thích của bài.</p>
-  <div class="art">🧬</div>
+  <div class="art">{'🎄' if FESTIVE else '🧬'}</div>
 </div>""",
         unsafe_allow_html=True,
     )
+
+
+def snowfall() -> None:
+    rng = random.Random(25)
+    flakes = "".join(
+        f'<span style="left:{rng.uniform(0, 100):.1f}%;font-size:{rng.uniform(0.7, 1.5):.2f}rem;'
+        f"opacity:{rng.uniform(0.45, 0.9):.2f};animation-duration:{rng.uniform(9, 18):.1f}s;"
+        f'animation-delay:-{rng.uniform(0, 18):.1f}s">❄</span>'
+        for _ in range(SNOWFLAKES)
+    )
+    st.markdown(FESTIVE_CSS + f'<div class="snow" aria-hidden="true">{flakes}</div>', unsafe_allow_html=True)
+
+
+@st.cache_data
+def music_bytes() -> bytes:
+    return MUSIC_PATH.read_bytes()
+
+
+def music_bar() -> None:
+    with st.container(key="music-bar", horizontal=True, vertical_alignment="center"):
+        # Browsers block audio that starts before the visitor interacts, so the toggle is the start gesture.
+        if st.toggle("🎵 Nhạc Giáng sinh", key="xmas-music"):
+            st.audio(music_bytes(), format="audio/mpeg", loop=True, autoplay=True)
 
 
 def grade_picker(grades: tuple[int, ...]) -> int | None:
@@ -235,7 +302,11 @@ def render_answer(answer: Answer, items: dict) -> None:
     # keeps returning members of the old AnswerKind class.
     if answer.kind == AnswerKind.PRESET:
         st.caption(f"Khớp câu hỏi: {answer.matched_item.short_question}")
+    elif answer.kind == AnswerKind.GENERATED and not answer.retrieval.image_hits:
+        st.caption("Không kèm hình: mình tìm theo nội dung câu hỏi trong lớp đã chọn.")
     st.markdown(clean_answer(answer.text).replace("\n", "  \n"))
+    if answer.kind == AnswerKind.CHITCHAT:
+        return
 
     if answer.kind != AnswerKind.NO_SOURCE:
         with st.expander("📚 Nguồn trong SGK"):
@@ -333,12 +404,10 @@ def render_bot_body(turn: BotTurn, pipeline: RagPipeline, key: str) -> None:
 def respond(pipeline: RagPipeline, text: str, image: tuple[bytes, str] | None, grade: int | None) -> BotTurn:
     if grade is None:
         return BotTurn(note=NEED_GRADE)
-    if image is None:
-        return BotTurn(note=NEED_IMAGE)
     if not text:
         return BotTurn(note=GOT_IMAGE)
     try:
-        return BotTurn(answer=pipeline.answer(image[0], text, grade))
+        return BotTurn(answer=pipeline.answer(image[0] if image else None, text, grade))
     except UnidentifiedImageError:
         st.session_state.pop("image", None)
         return BotTurn(error="Không đọc được hình này. Em gửi lại tệp png, jpg hoặc webp khác nhé.")
@@ -348,9 +417,13 @@ def respond(pipeline: RagPipeline, text: str, image: tuple[bytes, str] | None, g
 
 def main() -> None:
     st.markdown(CSS, unsafe_allow_html=True)
+    if FESTIVE:
+        snowfall()
     hero()
     if not unlocked():
         st.stop()
+    if FESTIVE:
+        music_bar()
     try:
         pipeline = load_pipeline(pipeline_version())
     except IndexNotBuilt:
@@ -381,7 +454,7 @@ def main() -> None:
     for index, turn in enumerate(history):
         render_turn(index, turn, pipeline)
 
-    prompt = st.chat_input("Hỏi về hình trong SGK… (bấm 📎 để gửi hình)", accept_file=True, file_type=IMAGE_TYPES)
+    prompt = st.chat_input("Hỏi bài Sinh học… (bấm 📎 để gửi hình SGK)", accept_file=True, file_type=IMAGE_TYPES)
     if not prompt:
         return
     text = (prompt.text or "").strip()

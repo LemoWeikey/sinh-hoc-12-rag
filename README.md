@@ -6,7 +6,11 @@ Nhận một ảnh (hình trong SGK Cánh diều), một câu hỏi tiếng Vi�
 - **Tóm tắt từ phần giải thích** (`generated`). GPT đọc 6 đoạn giải thích và tri thức gợi ý gần nhất cùng 3 câu hỏi ngắn tương tự kèm trả lời ngắn. GPT viết một đoạn 2 đến 4 câu, đủ ý thì dừng, không tiêu đề và không gạch đầu dòng. Phần nào của câu hỏi mà dữ liệu không trả lời được thì câu trả lời ghi "không có nguồn" cho phần đó. Hình chỉ để xác định học sinh đang hỏi phần nào.
 - **Không có nguồn** (`no_source`). Dữ liệu không chứa câu trả lời. App hiện câu "Không có nguồn trong dữ liệu để trả lời câu hỏi này." và không tự trả lời.
 
-GPT trả JSON `{"answerable": ..., "answer": ...}` theo structured output. `answerable` bằng `false` hoặc `answer` rỗng thì app dùng kiểu **Không có nguồn**.
+- **Trò chuyện** (`chitchat`). Tin nhắn chỉ là chào hỏi, cảm ơn hay tạm biệt ("hello", "cảm ơn nha", "bye") được `rag/smalltalk.py` trả lời ngay, không gọi API. Câu xã giao khác ("bạn là ai?") được GPT nhận ra trong cùng lần gọi trả lời và đáp thân thiện, không nêu kiến thức.
+
+Không gửi hình vẫn hỏi được. Khi đó app bỏ bước tìm hình, tìm thẳng câu hỏi ngắn, phần giải thích và tri thức gợi ý của lớp đã chọn, và luôn để GPT tóm tắt, không trả lời sẵn: trong cùng một lớp có các câu hỏi ngắn gần như trùng nhau mà đáp án khác hẳn ("Cá/Chim trao đổi khí qua cơ quan nào?", độ giống 0,935), chỉ hình mới phân biệt được.
+
+GPT trả JSON `{"intent": ..., "answerable": ..., "answer": ...}` theo structured output. `intent` bằng `chitchat` thì app dùng kiểu **Trò chuyện**; `answerable` bằng `false` hoặc `answer` rỗng thì app dùng kiểu **Không có nguồn**.
 
 ## Cài đặt
 
