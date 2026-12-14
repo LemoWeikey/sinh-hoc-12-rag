@@ -354,7 +354,7 @@ def _print_answer(answer: Answer, items: dict[str, Item]) -> None:
         print(f"  {h.chunk_id}  {h.score:.3f}")
     print(f"\n{answer.text}\n")
     if answer.review_item:
-        print(f"Ôn tập mở rộng: {answer.review_item.id}, {len(answer.review_item.review)} câu.")
+        print(f"Câu hỏi ôn tập: {answer.review_item.id}, {len(answer.review_item.review)} câu.")
     print("Thời gian (giây): " + ", ".join(f"{k}={v:.2f}" for k, v in answer.timings.items()))
 
 

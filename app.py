@@ -199,7 +199,7 @@ WELCOME = (
     "3. Gõ câu hỏi về hình đó rồi nhấn **Enter**.\n\n"
     "Mình sẽ tìm đúng hình trong SGK của lớp đã chọn và trả lời dựa trên phần giải thích của bài. "
     "Hỏi tiếp về cùng hình thì không cần gửi lại hình. Đổi lớp thì áp dụng từ câu hỏi kế tiếp. "
-    "Khi mình nhận ra hình, bấm **📝 Ôn tập mở rộng** dưới câu trả lời để làm thêm vài câu hỏi và được chấm ngay."
+    "Dưới câu trả lời, bấm **📝 Câu hỏi ôn tập** để làm thêm vài câu hỏi và được chấm ngay."
 )
 NEED_GRADE = "Em chọn **lớp** ở thanh phía trên trước nhé, mình cần biết lớp để tìm đúng bài."
 GOT_IMAGE = "Đã nhận hình 👍 Em muốn hỏi gì về hình này?"
@@ -362,7 +362,7 @@ def render_graded(result: GradedAnswer) -> None:
 def render_review(pipeline: RagPipeline, item: Item, key: str) -> None:
     graded = st.session_state.review_graded.get(key)
     with st.container(key=f"review-panel-{key}"):
-        st.markdown(f"**📝 Ôn tập mở rộng** · {len(item.review)} câu")
+        st.markdown(f"**📝 Câu hỏi ôn tập** · {len(item.review)} câu")
         with st.form(f"review-form-{key}", border=False):
             answers = []
             for i, pair in enumerate(item.review):
@@ -416,7 +416,7 @@ def render_bot_body(turn: BotTurn, pipeline: RagPipeline, key: str) -> None:
         render_answer(turn.answer, pipeline.items)
         item = turn.answer.review_item
         if item:
-            st.button("📝 Ôn tập mở rộng", key=f"review-toggle-{key}", on_click=toggle_review, args=(key,))
+            st.button("📝 Câu hỏi ôn tập", key=f"review-toggle-{key}", on_click=toggle_review, args=(key,))
             if key in st.session_state.review_open:
                 render_review(pipeline, item, key)
     elif turn.error:
