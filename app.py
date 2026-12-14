@@ -325,7 +325,7 @@ def render_answer(answer: Answer, items: dict) -> None:
     # == not `is`: Streamlit purges project modules when any file changes, while the cached pipeline
     # keeps returning members of the old AnswerKind class.
     if answer.kind == AnswerKind.PRESET:
-        st.caption(f"Khớp câu hỏi: {answer.matched_item.short_question}")
+        st.caption(f"Khớp câu hỏi SGK: {answer.matched_item.question}")
     elif answer.kind == AnswerKind.GENERATED and not answer.retrieval.image_hits:
         st.caption("Không kèm hình: mình tìm theo nội dung câu hỏi trong lớp đã chọn.")
     st.markdown(clean_answer(answer.text).replace("\n", "  \n"))

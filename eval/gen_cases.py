@@ -32,13 +32,13 @@ def phone_photo(src: str, dst: str):
 
 
 GEN_PROMPT = """Bạn tạo dữ liệu kiểm thử cho hệ thống hỏi đáp Sinh học 12 (học sinh gửi ảnh hình trong SGK kèm câu hỏi).
-Câu hỏi ngắn trong bộ dữ liệu: {q}
+Câu hỏi trong SGK: {q}
 Trả lời ngắn của câu hỏi đó: {a}
 Phần giải thích của hình: {e}
 
 Trả về JSON với 2 khoá:
-- "paraphrase": cách một học sinh hỏi lại CÙNG Ý câu hỏi ngắn bằng lời khác (đổi từ ngữ, cấu trúc), sao cho đáp án vẫn đúng là phần trả lời ngắn trên.
-- "detail": một câu hỏi KHÁC câu hỏi ngắn, hỏi về một chi tiết cụ thể chỉ tìm thấy trong phần giải thích, học sinh có thể hỏi khi nhìn hình này."""
+- "paraphrase": cách một học sinh hỏi lại CÙNG Ý câu hỏi SGK bằng lời khác (đổi từ ngữ, cấu trúc), sao cho đáp án vẫn đúng là phần trả lời ngắn trên.
+- "detail": một câu hỏi KHÁC câu hỏi SGK, hỏi về một chi tiết cụ thể chỉ tìm thấy trong phần giải thích, học sinh có thể hỏi khi nhìn hình này."""
 
 
 def family(image: str) -> str:
@@ -49,10 +49,10 @@ def main():
     xlsx, img_dir, out, env = sys.argv[1:5]
     os.makedirs(f"{out}/images", exist_ok=True)
     client = OpenAI(api_key=dotenv_values(env)["OPENAI_API_KEY"])
-    with_q = [it for it in load_items(xlsx, [GRADE]) if it.short_question]
+    with_q = [it for it in load_items(xlsx, [GRADE]) if it.question and it.short_answer]
 
     def gen(it):
-        prompt = GEN_PROMPT.format(q=it.short_question, a=it.short_answer, e=it.explanation[:2000])
+        prompt = GEN_PROMPT.format(q=it.question, a=it.short_answer, e=it.explanation[:2000])
         r = client.chat.completions.create(model="gpt-5.4-mini", reasoning_effort="low", response_format={"type": "json_object"},
                                            messages=[{"role": "user", "content": prompt}])
         return json.loads(r.choices[0].message.content)
@@ -75,11 +75,11 @@ def main():
         add("paraphrase", it, g["paraphrase"], "preset")
         add("detail", it, g["detail"], "explanation")
     for it in sample[:10]:
-        add("exact", it, it.short_question, "preset")
+        add("exact", it, it.question, "preset")
     pool = [it for it in with_q if it not in sample]
     for it in sample[10:25]:
         other = rng.choice([o for o in pool if family(o.image) != family(it.image)])
-        add("cross", other, other.short_question, "explanation", image_item=it)
+        add("cross", other, other.question, "explanation", image_item=it)
 
     with open(f"{out}/cases.jsonl", "w") as f:
         for c in cases:

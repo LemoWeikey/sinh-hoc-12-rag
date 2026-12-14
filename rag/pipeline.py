@@ -24,7 +24,7 @@ NO_SOURCE_TEXT = "Không có nguồn trong dữ liệu để trả lời câu h�
 
 SYSTEM_PROMPT = (
     "Bạn là gia sư Sinh học lớp 7–12. Trả lời tin nhắn của học sinh (có thể kèm một hình trong SGK), với câu hỏi kiến thức thì CHỈ dựa trên NGỮ CẢNH bên dưới "
-    "(phần giải thích, tri thức gợi ý và các câu hỏi ngắn tương tự kèm đáp).\n"
+    "(phần giải thích, tri thức gợi ý và các câu hỏi SGK tương tự kèm trả lời ngắn).\n"
     "- intent=chitchat khi tin nhắn chỉ là chào hỏi, cảm ơn, tạm biệt, hỏi bạn là ai hay làm được gì, hoặc trò chuyện xã giao. "
     "Khi đó answer là 1–2 câu thân thiện, xưng \"mình\", gọi \"em\", mời em gửi hình SGK hoặc hỏi về bài Sinh học; "
     "không nêu kiến thức nào. answerable=true.\n"
@@ -146,7 +146,7 @@ def build_prompt(question: str, retrieval: Retrieval, items: dict[str, Item]) ->
     image_note = "Học sinh có gửi kèm một hình." if retrieval.image_hits else "Học sinh KHÔNG gửi hình."
     return (
         f"GIẢI THÍCH VÀ TRI THỨC GỢI Ý LIÊN QUAN\n{knowledge}\n\n"
-        f"CÂU HỎI NGẮN TƯƠNG TỰ\n{similar}\n\n"
+        f"CÂU HỎI SGK TƯƠNG TỰ\n{similar}\n\n"
         f"TIN NHẮN CỦA HỌC SINH ({image_note})\n{question}"
     )
 
@@ -220,8 +220,8 @@ class RagPipeline:
         s, idx = self.settings, self.index
         q_scores = idx.q_vecs @ q_vec
         if image_vecs is None:
-            # Same-grade short questions such as "Cá/Chim trao đổi khí qua cơ quan nào?" reach 0.93 similarity with
-            # different answers, and only the image tells them apart: no image means no preset and no image bonus.
+            # 94 same-grade pairs of SGK questions ("Quan sát hình và cho biết …") reach 0.85 similarity with different
+            # short answers, and only the image tells them apart: no image means no preset and no image bonus.
             img_scores = np.zeros(len(idx.image_names), dtype=np.float32)
             image_hits, candidates, route, preset_item_id = [], [], Route.EXPLANATION, None
         else:
@@ -253,7 +253,7 @@ class RagPipeline:
         question_hits = []
         for i in _top(mask_grade(question_scores, self._q_grade, grade), s.top_k_questions):
             item = self.items[idx.q_item_ids[i]]
-            question_hits.append(QuestionHit(item.id, item.short_question, item.short_answer, float(question_scores[i])))
+            question_hits.append(QuestionHit(item.id, item.question, item.short_answer, float(question_scores[i])))
         return _Ranking(image_hits, candidates, question_hits, chunk_hits, route, preset_item_id)
 
     def retrieve(self, image: bytes | None, question: str, grade: int | None = None) -> Retrieval:
@@ -342,13 +342,13 @@ def _print_answer(answer: Answer, items: dict[str, Item]) -> None:
     print(f"Kiểu trả lời: {answer.kind.value} ({ANSWER_LABELS[answer.kind]}), tuyến truy xuất: {r.route.value}")
     if answer.matched_item:
         m = answer.matched_item
-        print(f"Mục khớp: {m.id} | {m.image} | Hỏi ngắn: {m.short_question}")
+        print(f"Mục khớp: {m.id} | {m.image} | Câu hỏi: {m.question}")
     print("\nẢnh gần nhất:")
     for h in r.image_hits:
         print(f"  {h.image}  điểm={h.score:.3f}  dino={h.dino:.3f}  mô tả={h.caption:.3f}")
-    print("Ứng viên câu hỏi ngắn (trong top ảnh):")
+    print("Ứng viên câu hỏi SGK (trong top ảnh):")
     for c in r.candidates:
-        print(f"  {c.item_id}  q={c.q_score:.3f}  ảnh={c.img_score:.3f}  {items[c.item_id].short_question}")
+        print(f"  {c.item_id}  q={c.q_score:.3f}  ảnh={c.img_score:.3f}  {items[c.item_id].question}")
     print("Đoạn giải thích và tri thức gợi ý gần nhất:")
     for h in r.chunk_hits:
         print(f"  {h.chunk_id}  {h.score:.3f}")

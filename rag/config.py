@@ -48,7 +48,7 @@ class Settings:
     top_k_images: int = 3
     top_k_questions: int = 3
     top_k_chunks: int = 6
-    preset_q_min: float = 0.89
+    preset_q_min: float = 0.85
     preset_img_min: float = 0.70
     preset_img_margin: float = 0.05
     review_kw_min: float = 0.40
