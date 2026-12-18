@@ -262,6 +262,8 @@ def _print_answer(answer: Answer, items: dict[str, Item]) -> None:
     for h in r.chunk_hits:
         item = items[h.item_id]
         print(f"  {h.chunk_id}  {h.score:.3f}  {item.source} · lớp {item.grade} · {item.topic} · trang {item.page}")
+        if item.page_url:
+            print(f"      trang sách: {item.page_url}")
     print(f"\n{answer.text}\n")
     if answer.review_item:
         print(f"Câu hỏi ôn tập: {answer.review_item.id}, {len(answer.review_item.review)} câu.")

@@ -19,6 +19,7 @@ from pathlib import Path
 from rag.pipeline import RagPipeline
 
 K = 5
+DEFAULT_OUT = Path("data/eval/retrieval_eval.json")
 
 
 @dataclass(frozen=True)
@@ -30,9 +31,9 @@ class Query:
     text: str
 
 
-def build_queries(pipe: RagPipeline, per_grade: int | None, seed: int) -> list[Query]:
+def build_queries(items, per_grade: int | None, seed: int) -> list[Query]:
     queries = []
-    for item in pipe.index.items:
+    for item in items:
         if item.question:
             queries.append(Query("cau_hoi_sgk", item.id, item.grade, None, item.question))
         queries += [Query("cau_hoi_on_tap", item.id, item.grade, pair.level, pair.question) for pair in item.review]
@@ -60,11 +61,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--per-grade", type=int, help="Số truy vấn ngẫu nhiên mỗi lớp cho mỗi tập (mặc định: tất cả)")
     ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--out", type=Path, default=Path("data/eval/retrieval_eval.json"))
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     args = ap.parse_args()
 
     pipe = RagPipeline.load()
-    queries = build_queries(pipe, args.per_grade, args.seed)
+    queries = build_queries(pipe.index.items, args.per_grade, args.seed)
     vecs = pipe.encoders.embed([q.text for q in queries])
     rows = [(q, first_hit_rank(pipe, q, v)) for q, v in zip(queries, vecs)]
 

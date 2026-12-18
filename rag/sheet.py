@@ -20,6 +20,7 @@ COL_SUBJECT = "Môn"
 COL_TOPIC = "Chủ đề"
 COL_SOURCE = "Tên nguồn"
 COL_PAGE = "Trang hoặc URL nguồn"
+COL_BOOK_PAGE = "Trang sách"
 COL_IMAGE = "Thư mục ảnh trên Drive"
 COL_QUESTION = "Câu hỏi"
 COL_EXPLANATION = "Giải thích"
@@ -27,7 +28,7 @@ COL_HINT = "Tri thức gợi ý"
 LEVELS = (1, 2, 3)
 LEVEL_COLUMNS = {level: (f"Câu hỏi (mức độ {level})", f"Trả lời (mức độ {level})") for level in LEVELS}
 REQUIRED_COLUMNS = (
-    COL_SUBJECT, COL_TOPIC, COL_SOURCE, COL_PAGE, COL_IMAGE, COL_QUESTION, COL_EXPLANATION, COL_HINT,
+    COL_SUBJECT, COL_TOPIC, COL_SOURCE, COL_PAGE, COL_BOOK_PAGE, COL_IMAGE, COL_QUESTION, COL_EXPLANATION, COL_HINT,
     *(column for pair in LEVEL_COLUMNS.values() for column in pair),
 )
 FIRST_DATA_ROW = 3
@@ -49,6 +50,7 @@ class Item:
     image: str
     topic: str
     page: str
+    page_url: str | None
     question: str | None
     explanation: str
     hint: str | None
@@ -78,6 +80,11 @@ def _page(value: object) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return _text(value) or ""
+
+
+def _link(cell) -> str | None:
+    target = cell.hyperlink.target if cell.hyperlink is not None else _text(cell.value)
+    return target if target and target.startswith(("https://", "http://")) else None
 
 
 def _numbered(text: str | None) -> list[str]:
@@ -116,10 +123,10 @@ def sheet_name(grade: int) -> str:
 def _sheet_items(ws, grade: int) -> list[Item]:
     cols = _header_columns(ws)
     items: list[Item] = []
-    for excel_row, row in enumerate(ws.iter_rows(min_row=FIRST_DATA_ROW, values_only=True), FIRST_DATA_ROW):
+    for excel_row, cells in enumerate(ws.iter_rows(min_row=FIRST_DATA_ROW), FIRST_DATA_ROW):
         def get(name: str) -> object:
             idx = cols[name]
-            return row[idx] if idx < len(row) else None
+            return cells[idx].value if idx < len(cells) else None
 
         image, explanation = _text(get(COL_IMAGE)), _text(get(COL_EXPLANATION))
         if image is None and explanation is None:
@@ -141,6 +148,7 @@ def _sheet_items(ws, grade: int) -> list[Item]:
                 image=image,
                 topic=_text(get(COL_TOPIC)) or "",
                 page=_page(get(COL_PAGE)),
+                page_url=_link(cells[cols[COL_BOOK_PAGE]]) if cols[COL_BOOK_PAGE] < len(cells) else None,
                 question=_text(get(COL_QUESTION)),
                 explanation=explanation,
                 hint=_text(get(COL_HINT)),
@@ -156,7 +164,8 @@ def _sheet_items(ws, grade: int) -> list[Item]:
 
 
 def load_items(xlsx_path, grades: Iterable[int]) -> list[Item]:
-    wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+    # Not read_only: the "Trang sách" link lives in the cell hyperlink, which read-only mode drops.
+    wb = openpyxl.load_workbook(xlsx_path, data_only=True)
     try:
         return [item for grade in grades for item in _sheet_items(wb[sheet_name(grade)], grade)]
     finally:

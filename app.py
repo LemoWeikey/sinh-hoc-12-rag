@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 import html
-import os
 import random
 import re
 import sys
@@ -168,11 +166,6 @@ header[data-testid="stHeader"] { background: transparent; }
 [data-testid="stExpander"] details { border-radius: 14px; border-color: #d5ecdf; background: #fbfefc; }
 [class*="st-key-bot-"] [data-testid="stCaptionContainer"] { color: #7b998a; }
 
-.st-key-login {
-  background: #fff; border: 1px solid #d5ecdf; border-radius: 22px; padding: 22px 24px 18px;
-  box-shadow: 0 14px 34px -24px rgba(23, 59, 44, .45);
-}
-.card-title { font-weight: 700; font-size: 1.12rem; color: #173b2c; margin-bottom: .35rem; }
 .st-key-grade-bar {
   background: #fff; border: 1px solid #d5ecdf; border-radius: 16px; padding: 8px 16px; margin-bottom: .8rem;
   box-shadow: 0 10px 24px -20px rgba(23, 59, 44, .5);
@@ -299,22 +292,6 @@ def grade_picker(grades: tuple[int, ...]) -> int | None:
         )
 
 
-def unlocked() -> bool:
-    password = os.getenv("APP_PASSWORD")
-    if not password or st.session_state.get("unlocked"):
-        return True
-    with st.container(key="login"):
-        st.markdown('<div class="card-title">🔒 Nhập mật khẩu để sử dụng</div>', unsafe_allow_html=True)
-        with st.form("login_form", border=False):
-            typed = st.text_input("Mật khẩu", type="password", label_visibility="collapsed")
-            if st.form_submit_button("Vào ứng dụng", type="primary"):
-                if hmac.compare_digest(typed, password):
-                    st.session_state.unlocked = True
-                    st.rerun()
-                st.error("Sai mật khẩu.")
-    return False
-
-
 def clean_answer(text: str) -> str:
     return FROM_IMAGE.sub(" :gray-badge[đọc từ hình]", CITATION.sub("", text))
 
@@ -342,6 +319,8 @@ def render_answer(answer: Answer, items: dict) -> None:
                 item = items[hit.item_id]
                 st.markdown(f"**Chủ đề: {item.topic}**")
                 st.caption(f"{item.source} · Lớp {item.grade} · Môn {item.subject} · Trang {item.page}")
+                if item.page_url:
+                    st.markdown(f"[📖 Mở trang {item.page or 'sách'} trong SGK]({item.page_url})")
                 st.caption(hit.text)
     st.caption(f"⏱ {answer.timings['total']:.1f} giây")
 
@@ -448,8 +427,6 @@ def main() -> None:
     if FESTIVE:
         snowfall()
     hero()
-    if not unlocked():
-        st.stop()
     if FESTIVE:
         music_bar()
     try:
