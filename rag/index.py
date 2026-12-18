@@ -36,8 +36,6 @@ class Index:
     image_names: list[str]
     img_dino: np.ndarray
     img_caption: np.ndarray
-    q_item_ids: list[str]
-    q_vecs: np.ndarray
     chunk_ids: list[str]
     chunk_vecs: np.ndarray
     meta: dict
@@ -64,8 +62,6 @@ class Index:
             image_names=[str(x) for x in vec["image_names"]],
             img_dino=vec["img_dino"],
             img_caption=vec["img_caption"],
-            q_item_ids=[str(x) for x in vec["q_item_ids"]],
-            q_vecs=vec["q_vecs"],
             chunk_ids=chunk_ids,
             chunk_vecs=vec["chunk_vecs"],
             meta=json.loads(paths["meta.json"].read_text(encoding="utf-8")),
@@ -173,9 +169,7 @@ def build(settings: Settings | None = None) -> Index:
     img_dino = enc.dino_encode([decode_rgb(blobs[n]) for n in image_names])
     print(f"DINOv2: {len(image_names)} ảnh trong {time.perf_counter() - t:.1f}s.")
 
-    questioned = [item for item in items if item.question and item.short_answer]
     img_caption = enc.embed([captions[n] for n in image_names])
-    q_vecs = enc.embed([item.question for item in questioned])
     chunk_vecs = enc.embed([c.text for c in chunks])
 
     item_grade = {item.id: item.grade for item in items}
@@ -185,14 +179,14 @@ def build(settings: Settings | None = None) -> Index:
         "counts": {
             "items": len(items),
             "images": len(image_names),
-            "questions": len(questioned),
+            "review_questions": sum(len(i.review) for i in items),
             "chunks": len(chunks),
         },
         "counts_by_grade": {
             str(g): {
                 "items": sum(i.grade == g for i in items),
                 "images": sum(grade == g for grade in image_grade.values()),
-                "questions": sum(i.grade == g for i in questioned),
+                "review_questions": sum(len(i.review) for i in items if i.grade == g),
                 "chunks": sum(item_grade[c.item_id] == g for c in chunks),
             }
             for g in settings.grades
@@ -213,8 +207,6 @@ def build(settings: Settings | None = None) -> Index:
         image_names=np.array(image_names),
         img_dino=img_dino,
         img_caption=img_caption,
-        q_item_ids=np.array([i.id for i in questioned]),
-        q_vecs=q_vecs,
         chunk_ids=np.array([c.id for c in chunks]),
         chunk_vecs=chunk_vecs,
     )

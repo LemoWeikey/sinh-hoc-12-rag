@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple, Sequence
+from typing import Sequence
 
 import numpy as np
 from PIL import UnidentifiedImageError
@@ -24,7 +24,7 @@ NO_SOURCE_TEXT = "Không có nguồn trong dữ liệu để trả lời câu h�
 
 SYSTEM_PROMPT = (
     "Bạn là gia sư Sinh học lớp 7–12. Trả lời tin nhắn của học sinh (có thể kèm một hình trong SGK), với câu hỏi kiến thức thì CHỈ dựa trên NGỮ CẢNH bên dưới "
-    "(phần giải thích, tri thức gợi ý và các câu hỏi SGK tương tự kèm trả lời ngắn).\n"
+    "(phần giải thích và tri thức gợi ý lấy từ SGK).\n"
     "- intent=chitchat khi tin nhắn chỉ là chào hỏi, cảm ơn, tạm biệt, hỏi bạn là ai hay làm được gì, hoặc trò chuyện xã giao. "
     "Khi đó answer là 1–2 câu thân thiện, xưng \"mình\", gọi \"em\", mời em gửi hình SGK hoặc hỏi về bài Sinh học; "
     "không nêu kiến thức nào. answerable=true.\n"
@@ -35,9 +35,8 @@ SYSTEM_PROMPT = (
     "- Không thêm kiến thức, nguyên nhân, số liệu hay ví dụ nào mà ngữ cảnh không có.\n"
     "- Ngữ cảnh không chứa câu trả lời: answerable=false, answer để trống.\n"
     "- Chỉ khi câu hỏi hỏi nhiều điều và ngữ cảnh thiếu hẳn một điều thì mới ghi điều đó \"không có nguồn\". Không viết câu kiểu \"các ý khác không có nguồn\".\n"
-    "- Có hình: hình chỉ để biết học sinh đang hỏi phần nào. Được nhắc lại chữ, nhãn đọc từ hình, khi đó ghi \"(đọc từ hình)\" ngay sau.\n"
-    "- Mỗi mục ngữ cảnh ghi ảnh gốc và, khi có hình, độ khớp với hình học sinh gửi. Ưu tiên mục ghi KHỚP NHẤT.\n"
-    "- Không có hình: chọn mục ngữ cảnh đúng với từng chữ trong câu hỏi (ví dụ \"cá\" khác \"chim\").\n"
+    "- Có hình: ngữ cảnh là phần giải thích của đúng hình đó. Được nhắc lại chữ, nhãn đọc từ hình, khi đó ghi \"(đọc từ hình)\" ngay sau.\n"
+    "- Không có hình: ngữ cảnh là các đoạn gần nhất với câu hỏi; chọn đoạn đúng với từng chữ trong câu hỏi (ví dụ \"cá\" khác \"chim\").\n"
     "- Không ghi mã mục như [L12-r0012] vào câu trả lời. Trả lời bằng tiếng Việt."
 )
 ANSWER_SCHEMA = {
@@ -52,13 +51,12 @@ ANSWER_SCHEMA = {
 }
 
 
-class Route(str, Enum):
-    PRESET = "preset"
-    EXPLANATION = "explanation"
+class Mode(str, Enum):
+    IMAGE = "image"  # the student sent a picture: answer from the rows of the best-matching image only
+    TEXT = "text"  # no picture: answer from the top chunks across the grade
 
 
 class AnswerKind(str, Enum):
-    PRESET = "preset"
     GENERATED = "generated"
     NO_SOURCE = "no_source"
     CHITCHAT = "chitchat"
@@ -73,21 +71,6 @@ class ImageHit:
 
 
 @dataclass(frozen=True)
-class Candidate:
-    item_id: str
-    q_score: float
-    img_score: float
-
-
-@dataclass(frozen=True)
-class QuestionHit:
-    item_id: str
-    question: str
-    answer: str
-    score: float
-
-
-@dataclass(frozen=True)
 class ChunkHit:
     chunk_id: str
     item_id: str
@@ -98,13 +81,10 @@ class ChunkHit:
 
 @dataclass(frozen=True)
 class Retrieval:
+    mode: Mode
     query_caption: str
     image_hits: list[ImageHit]
-    candidates: list[Candidate]
-    question_hits: list[QuestionHit]
     chunk_hits: list[ChunkHit]
-    route: Route
-    preset_item_id: str | None
     timings: dict[str, float]
 
 
@@ -113,42 +93,22 @@ class Answer:
     kind: AnswerKind
     text: str
     retrieval: Retrieval | None  # None only for a quick small-talk reply, which skips retrieval
-    matched_item: Item | None
     review_item: Item | None
     timings: dict[str, float]
 
 
-def decide_route(
-    candidates: list[Candidate], top_image_score: float, q_min: float, img_min: float, img_margin: float
-) -> tuple[Route, str | None]:
-    if not candidates:
-        return Route.EXPLANATION, None
-    best = max(candidates, key=lambda c: c.q_score)
-    # Sibling crops of one figure share near-identical questions; only the image tells them apart.
-    image_agrees = best.img_score >= img_min and best.img_score >= top_image_score - img_margin
-    if best.q_score >= q_min and image_agrees:
-        return Route.PRESET, best.item_id
-    return Route.EXPLANATION, None
-
-
 def build_prompt(question: str, retrieval: Retrieval, items: dict[str, Item]) -> str:
-    image_rank = {hit.image: (rank, hit.score) for rank, hit in enumerate(retrieval.image_hits)}
+    def tag(hit: ChunkHit) -> str:
+        item = items[hit.item_id]
+        part = "Giải thích" if hit.kind == "explanation" else "Tri thức gợi ý"
+        return f"[{item.id} | {part} | {item.source}, trang {item.page}]"
 
-    def tag(item_id: str) -> str:
-        image = items[item_id].image
-        if image not in image_rank:
-            return f"[{item_id} | ảnh {image}]"
-        rank, score = image_rank[image]
-        return f"[{item_id} | ảnh {image} | khớp hình {score:.2f}{' | KHỚP NHẤT' if rank == 0 else ''}]"
-
-    knowledge = "\n\n".join(f"{tag(hit.item_id)} {hit.text}" for hit in retrieval.chunk_hits)
-    similar = "\n\n".join(f"{tag(hit.item_id)} Hỏi: {hit.question}\nĐáp: {hit.answer}" for hit in retrieval.question_hits)
-    image_note = "Học sinh có gửi kèm một hình." if retrieval.image_hits else "Học sinh KHÔNG gửi hình."
-    return (
-        f"GIẢI THÍCH VÀ TRI THỨC GỢI Ý LIÊN QUAN\n{knowledge}\n\n"
-        f"CÂU HỎI SGK TƯƠNG TỰ\n{similar}\n\n"
-        f"TIN NHẮN CỦA HỌC SINH ({image_note})\n{question}"
-    )
+    knowledge = "\n\n".join(f"{tag(hit)} {hit.text}" for hit in retrieval.chunk_hits)
+    if retrieval.mode == Mode.IMAGE:
+        note = f"Học sinh có gửi hình; ngữ cảnh là phần của hình khớp nhất ({retrieval.image_hits[0].image})."
+    else:
+        note = "Học sinh KHÔNG gửi hình; ngữ cảnh là các đoạn gần nhất với câu hỏi."
+    return f"NGỮ CẢNH ({note})\n{knowledge}\n\nTIN NHẮN CỦA HỌC SINH\n{question}"
 
 
 def reply_kind(reply: dict) -> tuple[AnswerKind, str]:
@@ -165,19 +125,6 @@ def _timed(fn, *args) -> tuple[object, float]:
     return fn(*args), time.perf_counter() - start
 
 
-class _Ranking(NamedTuple):
-    image_hits: list[ImageHit]
-    candidates: list[Candidate]
-    question_hits: list[QuestionHit]
-    chunk_hits: list[ChunkHit]
-    route: Route
-    preset_item_id: str | None
-
-
-def mask_grade(scores: np.ndarray, grades: np.ndarray, grade: int | None) -> np.ndarray:
-    return scores if grade is None else np.where(grades == grade, scores, -np.inf)
-
-
 def _top(scores: np.ndarray, k: int) -> np.ndarray:
     top = np.argsort(-scores, kind="stable")[:k]
     return top[np.isfinite(scores[top])]
@@ -189,13 +136,11 @@ class RagPipeline:
         self.index = index
         self.encoders = get_encoders(settings)
         self.items = {item.id: item for item in index.items}
-        image_pos = {name: i for i, name in enumerate(index.image_names)}
-        self._q_img = np.array([image_pos[self.items[i].image] for i in index.q_item_ids])
-        self._chunk_img = np.array([image_pos[self.items[c.item_id].image] for c in index.chunks])
-        image_grade = {item.image: item.grade for item in index.items}
-        self._img_grade = np.array([image_grade[name] for name in index.image_names])
-        self._q_grade = np.array([self.items[i].grade for i in index.q_item_ids])
-        self._chunk_grade = np.array([self.items[c.item_id].grade for c in index.chunks])
+        self._chunk_item = [self.items[c.item_id] for c in index.chunks]
+        self._chunk_image = np.array([item.image for item in self._chunk_item])
+        image_item = {item.image: item for item in index.items}
+        self._image_grade = np.array([image_item[name].grade for name in index.image_names])
+        self._image_topic = np.array([image_item[name].topic for name in index.image_names])
 
     @classmethod
     def load(cls, settings: Settings | None = None) -> "RagPipeline":
@@ -214,49 +159,37 @@ class RagPipeline:
     def grades(self) -> tuple[int, ...]:
         return self.index.grades
 
-    def _rank(
-        self, image_vecs: tuple[np.ndarray, np.ndarray] | None, q_vec: np.ndarray, query_vec: np.ndarray, grade: int | None
-    ) -> _Ranking:
+    def _chunk_mask(self, grade: int | None, topic: str | None) -> np.ndarray:
+        return np.array([(grade is None or item.grade == grade) and (topic is None or item.topic == topic) for item in self._chunk_item])
+
+    def _hits(self, scores: np.ndarray, order: np.ndarray) -> list[ChunkHit]:
+        chunks = self.index.chunks
+        return [ChunkHit(chunks[i].id, chunks[i].item_id, chunks[i].kind, float(scores[i]), chunks[i].text) for i in order]
+
+    def rank_images(self, dino_vec: np.ndarray, cap_vec: np.ndarray, grade: int | None, topic: str | None = None) -> list[ImageHit]:
         s, idx = self.settings, self.index
-        q_scores = idx.q_vecs @ q_vec
-        if image_vecs is None:
-            # 94 same-grade pairs of SGK questions ("Quan sát hình và cho biết …") reach 0.85 similarity with different
-            # short answers, and only the image tells them apart: no image means no preset and no image bonus.
-            img_scores = np.zeros(len(idx.image_names), dtype=np.float32)
-            image_hits, candidates, route, preset_item_id = [], [], Route.EXPLANATION, None
-        else:
-            dino_vec, cap_vec = image_vecs
-            dino_sim = idx.img_dino @ dino_vec
-            caption_sim = idx.img_caption @ cap_vec
-            img_scores = s.w_dino * dino_sim + s.w_caption * caption_sim
-            top_images = _top(mask_grade(img_scores, self._img_grade, grade), s.top_k_images)
-            image_hits = [
-                ImageHit(idx.image_names[i], float(img_scores[i]), float(dino_sim[i]), float(caption_sim[i]))
-                for i in top_images
-            ]
-            in_top = np.isin(self._q_img, top_images)
-            candidates = [
-                Candidate(idx.q_item_ids[i], float(q_scores[i]), float(img_scores[self._q_img[i]]))
-                for i in _top(np.where(in_top, q_scores, -np.inf), int(in_top.sum()))
-            ]
-            route, preset_item_id = decide_route(
-                candidates, image_hits[0].score, s.preset_q_min, s.preset_img_min, s.preset_img_margin
-            )
-        q_img_scores = img_scores[self._q_img]
+        dino_sim = idx.img_dino @ dino_vec
+        caption_sim = idx.img_caption @ cap_vec
+        scores = s.w_dino * dino_sim + s.w_caption * caption_sim
+        allowed = np.ones(len(scores), dtype=bool)
+        if grade is not None:
+            allowed &= self._image_grade == grade
+        if topic is not None:
+            allowed &= self._image_topic == topic
+        top = _top(np.where(allowed, scores, -np.inf), s.top_k_images)
+        return [ImageHit(idx.image_names[i], float(scores[i]), float(dino_sim[i]), float(caption_sim[i])) for i in top]
 
-        chunk_scores = idx.chunk_vecs @ query_vec + s.chunk_img_weight * img_scores[self._chunk_img]
-        chunk_hits = [
-            ChunkHit(idx.chunks[i].id, idx.chunks[i].item_id, idx.chunks[i].kind, float(chunk_scores[i]), idx.chunks[i].text)
-            for i in _top(mask_grade(chunk_scores, self._chunk_grade, grade), s.top_k_chunks)
-        ]
-        question_scores = q_scores + s.chunk_img_weight * q_img_scores
-        question_hits = []
-        for i in _top(mask_grade(question_scores, self._q_grade, grade), s.top_k_questions):
-            item = self.items[idx.q_item_ids[i]]
-            question_hits.append(QuestionHit(item.id, item.question, item.short_answer, float(question_scores[i])))
-        return _Ranking(image_hits, candidates, question_hits, chunk_hits, route, preset_item_id)
+    def rank_text(self, query_vec: np.ndarray, grade: int | None, topic: str | None = None, k: int | None = None) -> list[ChunkHit]:
+        scores = self.index.chunk_vecs @ query_vec
+        masked = np.where(self._chunk_mask(grade, topic), scores, -np.inf)
+        return self._hits(scores, _top(masked, k or self.settings.top_k_text_chunks))
 
-    def retrieve(self, image: bytes | None, question: str, grade: int | None = None) -> Retrieval:
+    def image_chunks(self, image: str, query_vec: np.ndarray) -> list[ChunkHit]:
+        scores = self.index.chunk_vecs @ query_vec
+        masked = np.where(self._chunk_image == image, scores, -np.inf)
+        return self._hits(scores, _top(masked, self.settings.max_image_chunks))
+
+    def retrieve(self, image: bytes | None, question: str, grade: int | None = None, topic: str | None = None) -> Retrieval:
         question = question.strip()
         if not question:
             raise ValueError("Câu hỏi đang trống.")
@@ -267,68 +200,49 @@ class RagPipeline:
 
         if image is None:
             q_vec, t_question = _timed(lambda: enc.embed([question])[0])
-            caption, image_vecs, query_vec = "", None, q_vec
-            timings = {"embed_question": t_question}
-        else:
-            with ThreadPoolExecutor(3) as pool:
-                f_caption = pool.submit(_timed, enc.caption, image)
-                f_dino = pool.submit(_timed, lambda: enc.dino_encode([decode_rgb(image)])[0])
-                f_question = pool.submit(_timed, lambda: enc.embed([question])[0])
-                caption, t_caption = f_caption.result()
-                dino_vec, t_dino = f_dino.result()
-                q_vec, t_question = f_question.result()
-            (cap_vec, query_vec), t_query = _timed(enc.embed, [caption, f"{question}\nMô tả hình: {caption}"])
-            image_vecs = (dino_vec, cap_vec)
-            timings = {"caption": t_caption, "dino": t_dino, "embed_question": t_question, "embed_query": t_query}
+            hits, t_rank = _timed(self.rank_text, q_vec, grade, topic)
+            timings = {"embed_question": t_question, "rank": t_rank, "retrieve": time.perf_counter() - started}
+            return Retrieval(Mode.TEXT, "", [], hits, timings)
 
-        ranking, timings["rank"] = _timed(self._rank, image_vecs, q_vec, query_vec, grade)
-        timings["retrieve"] = time.perf_counter() - started
-        return Retrieval(query_caption=caption, **ranking._asdict(), timings=timings)
+        with ThreadPoolExecutor(2) as pool:
+            f_caption = pool.submit(_timed, enc.caption, image)
+            f_dino = pool.submit(_timed, lambda: enc.dino_encode([decode_rgb(image)])[0])
+            caption, t_caption = f_caption.result()
+            dino_vec, t_dino = f_dino.result()
+        (cap_vec, query_vec), t_embed = _timed(enc.embed, [caption, f"{question}\nMô tả hình: {caption}"])
+        image_hits = self.rank_images(dino_vec, cap_vec, grade, topic)
+        hits = self.image_chunks(image_hits[0].image, query_vec) if image_hits else []
+        timings = {"caption": t_caption, "dino": t_dino, "embed": t_embed, "retrieve": time.perf_counter() - started}
+        return Retrieval(Mode.IMAGE, caption, image_hits, hits, timings)
 
     def _review_item(self, retrieval: Retrieval, kind: AnswerKind) -> Item | None:
-        if kind == AnswerKind.CHITCHAT:
+        if kind == AnswerKind.CHITCHAT or not retrieval.chunk_hits:
             return None
-        if retrieval.preset_item_id is not None:
-            item = self.items[retrieval.preset_item_id]
-        elif not retrieval.chunk_hits:
+        # Without an image, only an answered question ties the turn to one row of the data.
+        if retrieval.mode == Mode.TEXT and kind != AnswerKind.GENERATED:
             return None
-        elif retrieval.image_hits:
-            item = self.items[retrieval.chunk_hits[0].item_id]
-            image_scores = {hit.image: hit.score for hit in retrieval.image_hits}
-            if image_scores.get(item.image, -np.inf) < self.settings.preset_img_min:
-                return None
-        elif kind == AnswerKind.GENERATED:
-            # Without an image only an answered question ties the turn to a row; a near-verbatim short question names it best.
-            top = retrieval.question_hits[0] if retrieval.question_hits else None
-            item = self.items[top.item_id if top and top.score >= self.settings.preset_q_min else retrieval.chunk_hits[0].item_id]
-        else:
-            return None
+        item = self.items[retrieval.chunk_hits[0].item_id]
         return item if item.review else None
 
-    def answer(self, image: bytes | None, question: str, grade: int | None = None) -> Answer:
+    def answer(self, image: bytes | None, question: str, grade: int | None = None, topic: str | None = None) -> Answer:
         started = time.perf_counter()
         quick = quick_reply(question)
         if quick is not None:
-            return Answer(AnswerKind.CHITCHAT, quick, None, None, None, {"total": time.perf_counter() - started})
-        retrieval = self.retrieve(image, question, grade)
+            return Answer(AnswerKind.CHITCHAT, quick, None, None, {"total": time.perf_counter() - started})
+        retrieval = self.retrieve(image, question, grade, topic)
         timings = dict(retrieval.timings)
-        if retrieval.route == Route.PRESET:
-            item = self.items[retrieval.preset_item_id]
-            timings["total"] = timings["retrieve"]
-            return Answer(AnswerKind.PRESET, item.short_answer, retrieval, item, self._review_item(retrieval, AnswerKind.PRESET), timings)
         prompt = build_prompt(question.strip(), retrieval, self.items)
         reply, timings["generate"] = _timed(self.encoders.chat_json, SYSTEM_PROMPT, prompt, ANSWER_SCHEMA, image)
         timings["total"] = timings["retrieve"] + timings["generate"]
         kind, text = reply_kind(reply)
-        return Answer(kind, text, retrieval, None, self._review_item(retrieval, kind), timings)
+        return Answer(kind, text, retrieval, self._review_item(retrieval, kind), timings)
 
     def grade_review(self, item: Item, answers: Sequence[str]) -> list[GradedAnswer]:
         return grade(self.encoders, self.settings, item.review, answers)
 
 
 ANSWER_LABELS = {
-    AnswerKind.PRESET: "trả lời ngắn có sẵn",
-    AnswerKind.GENERATED: "tóm tắt từ phần giải thích",
+    AnswerKind.GENERATED: "trả lời từ giải thích và tri thức gợi ý",
     AnswerKind.NO_SOURCE: "không có nguồn",
     AnswerKind.CHITCHAT: "trò chuyện",
 }
@@ -339,19 +253,15 @@ def _print_answer(answer: Answer, items: dict[str, Item]) -> None:
     if r is None:
         print(f"Kiểu trả lời: {answer.kind.value} ({ANSWER_LABELS[answer.kind]}), trả lời nhanh không cần truy xuất\n\n{answer.text}")
         return
-    print(f"Kiểu trả lời: {answer.kind.value} ({ANSWER_LABELS[answer.kind]}), tuyến truy xuất: {r.route.value}")
-    if answer.matched_item:
-        m = answer.matched_item
-        print(f"Mục khớp: {m.id} | {m.image} | Câu hỏi: {m.question}")
-    print("\nẢnh gần nhất:")
-    for h in r.image_hits:
-        print(f"  {h.image}  điểm={h.score:.3f}  dino={h.dino:.3f}  mô tả={h.caption:.3f}")
-    print("Ứng viên câu hỏi SGK (trong top ảnh):")
-    for c in r.candidates:
-        print(f"  {c.item_id}  q={c.q_score:.3f}  ảnh={c.img_score:.3f}  {items[c.item_id].question}")
-    print("Đoạn giải thích và tri thức gợi ý gần nhất:")
+    print(f"Kiểu trả lời: {answer.kind.value} ({ANSWER_LABELS[answer.kind]}), cách truy hồi: {r.mode.value}")
+    if r.image_hits:
+        print("\nẢnh gần nhất:")
+        for h in r.image_hits:
+            print(f"  {h.image}  điểm={h.score:.3f}  dino={h.dino:.3f}  mô tả={h.caption:.3f}")
+    print("Đoạn ngữ cảnh:")
     for h in r.chunk_hits:
-        print(f"  {h.chunk_id}  {h.score:.3f}")
+        item = items[h.item_id]
+        print(f"  {h.chunk_id}  {h.score:.3f}  {item.source} · lớp {item.grade} · {item.topic} · trang {item.page}")
     print(f"\n{answer.text}\n")
     if answer.review_item:
         print(f"Câu hỏi ôn tập: {answer.review_item.id}, {len(answer.review_item.review)} câu.")
@@ -363,6 +273,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--image", type=Path, help="Đường dẫn ảnh (bỏ trống để hỏi không kèm hình)")
     parser.add_argument("--question", required=True, help="Câu hỏi")
     parser.add_argument("--grade", type=int, choices=ALL_GRADES, help="Chỉ tìm trong lớp này (mặc định: mọi lớp)")
+    parser.add_argument("--topic", help="Chỉ tìm trong chủ đề (chương) này, ghi đúng như cột Chủ đề")
     parser.add_argument("--json", action="store_true", help="In kết quả dạng JSON")
     args = parser.parse_args(argv)
     if not args.question.strip():
@@ -378,7 +289,7 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(f"Không đọc được ảnh: {args.image}")
 
     pipeline = RagPipeline.load()
-    answer = pipeline.answer(image, args.question, args.grade)
+    answer = pipeline.answer(image, args.question, args.grade, args.topic)
     if args.json:
         json.dump(asdict(answer), sys.stdout, ensure_ascii=False, indent=2)
         print()

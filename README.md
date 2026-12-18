@@ -1,98 +1,118 @@
-# Hỏi đáp Sinh học lớp 7 đến 12 theo ảnh
+# Trợ lý hỏi đáp Sinh học lớp 7–12 qua hình ảnh SGK (RAG)
 
-Nhận một ảnh (hình trong SGK Cánh diều), một câu hỏi tiếng Việt và lớp học sinh đang hỏi (7 đến 12). Hệ thống chỉ tìm trong sheet `Lop <lớp>` tương ứng của `Data_sheet_L7-12_QA.xlsx` (`Lop 7` … `Lop 12`, mỗi lớp một sheet). Nó so câu hỏi với cột "Câu hỏi ngắn", "Giải thích" và "Tri thức gợi ý", so ảnh với ảnh của từng dòng, rồi trả lời theo một trong ba kiểu:
+Học sinh gửi một hình trong sách giáo khoa Cánh Diều (KHTN 7, 8, 9; Sinh học 10, 11, 12) kèm câu hỏi, hoặc chỉ gõ câu hỏi. Hệ thống truy hồi phần **Giải thích** và **Tri thức gợi ý** trong bộ dữ liệu, để GPT trả lời ngắn gọn chỉ dựa trên phần đó, và cung cấp **câu hỏi ôn tập** theo 3 mức độ có chấm điểm tự động.
 
-- **Trả lời ngắn có sẵn** (`preset`). Câu hỏi giống cột "Câu hỏi" (câu hỏi SGK) của một dòng (độ tương đồng ≥ `preset_q_min`), và ảnh của dòng đó khớp gần nhất (không kém ảnh top-1 quá `preset_img_margin`). App trả nguyên văn cột "Trả lời ngắn" của dòng đó và không gọi GPT.
-- **Tóm tắt từ phần giải thích** (`generated`). GPT đọc 6 đoạn giải thích và tri thức gợi ý gần nhất cùng 3 câu hỏi SGK tương tự kèm trả lời ngắn. GPT viết một đoạn 1 đến 3 câu, đủ ý thì dừng, không tiêu đề và không gạch đầu dòng. Phần nào của câu hỏi mà dữ liệu không trả lời được thì câu trả lời ghi "không có nguồn" cho phần đó. Hình chỉ để xác định học sinh đang hỏi phần nào.
-- **Không có nguồn** (`no_source`). Dữ liệu không chứa câu trả lời. App hiện câu "Không có nguồn trong dữ liệu để trả lời câu hỏi này." và không tự trả lời.
+## Tính năng
 
-- **Trò chuyện** (`chitchat`). Tin nhắn chỉ là chào hỏi, cảm ơn hay tạm biệt ("hello", "cảm ơn nha", "bye") được `rag/smalltalk.py` trả lời ngay, không gọi API. Câu xã giao khác ("bạn là ai?") được GPT nhận ra trong cùng lần gọi trả lời và đáp thân thiện, không nêu kiến thức.
+- **Có hình:** so khớp hình học sinh gửi với 798 hình trong dữ liệu (0,5 × DINOv2 + 0,5 × mô tả ảnh của GPT), lấy hình khớp nhất trong lớp đã chọn, rồi **chỉ** dùng các đoạn Giải thích và Tri thức gợi ý của dòng có hình đó để trả lời.
+- **Không hình:** truy hồi **top-3** đoạn Giải thích và Tri thức gợi ý gần nhất với câu hỏi trong lớp đã chọn.
+- **Chống bịa:** GPT trả JSON `{intent, answerable, answer}`; ngữ cảnh không đủ thì app hiện "Không có nguồn trong dữ liệu để trả lời câu hỏi này."
+- **Trò chuyện:** lời chào, cảm ơn, tạm biệt được trả lời ngay không gọi API (`rag/smalltalk.py`); câu xã giao khác được GPT nhận ra qua trường `intent`.
+- **Nguồn SGK:** mỗi câu trả lời kèm Chủ đề, Tên nguồn, Lớp, Môn và Trang của các đoạn đã dùng.
+- **Câu hỏi ôn tập:** 3 mức độ (1 Nhận biết, 2 Thông hiểu, 3 Vận dụng) lấy từ dữ liệu; chấm lai GPT + tỉ lệ từ khoá (`rag/review.py`).
 
-Không gửi hình vẫn hỏi được. Khi đó app bỏ bước tìm hình, tìm thẳng câu hỏi SGK, phần giải thích và tri thức gợi ý của lớp đã chọn, và luôn để GPT tóm tắt, không trả lời sẵn: trong cùng một lớp có 94 cặp câu hỏi SGK giống nhau từ 0,85 trở lên mà trả lời ngắn khác nhau (nhiều câu cùng mở đầu "Quan sát hình và cho biết…"), chỉ hình mới phân biệt được.
+## Kiến trúc
 
-GPT trả JSON `{"intent": ..., "answerable": ..., "answer": ...}` theo structured output. `intent` bằng `chitchat` thì app dùng kiểu **Trò chuyện**; `answerable` bằng `false` hoặc `answer` rỗng thì app dùng kiểu **Không có nguồn**.
+```
+Dựng chỉ mục (chạy khi dữ liệu đổi)
+  data/raw/Data_sheet.xlsx + data/raw/images/  →  rag.sheet (đọc, làm sạch, chuẩn hoá Unicode NFC)
+  →  cắt đoạn (theo dòng, ≤ 700 ký tự)  →  rag.index: DINOv2-small 768 chiều, mô tả ảnh GPT-5.4-mini,
+     text-embedding-3-large 3.072 chiều  →  data/index/ (vectors.npz, chunks.json, items.json, meta.json)
 
-## Cài đặt
+Trả lời (mỗi tin nhắn)
+  app.py (Streamlit)  →  rag.smalltalk (chào hỏi)  →  rag.pipeline
+     có hình:   caption + DINOv2  →  hình khớp nhất  →  đoạn của đúng dòng đó
+     không hình: embedding câu hỏi  →  top-3 đoạn trong lớp (lọc được theo chủ đề)
+  →  GPT-5.4-mini (structured output)  →  câu trả lời / không có nguồn / trò chuyện
+  →  rag.review: chấm câu hỏi ôn tập
+```
+
+| Tệp | Vai trò |
+|---|---|
+| `app.py` | Giao diện chat Streamlit: chọn lớp, gửi hình, nguồn SGK, câu hỏi ôn tập, giao diện Giáng sinh (tháng 12) |
+| `rag/sheet.py` | Đọc Excel, chuẩn hoá, tách câu hỏi ôn tập theo mức độ, cắt đoạn |
+| `rag/index.py` | Dựng vector database (`data/index/`), cache mô tả ảnh theo nội dung ảnh |
+| `rag/encoders.py` | DINOv2, mô tả ảnh, embedding và gọi GPT có structured output |
+| `rag/pipeline.py` | Truy hồi theo 2 trường hợp và sinh câu trả lời; chạy được từ dòng lệnh |
+| `rag/review.py` | Chấm câu hỏi ôn tập: GPT + kiểm tra từ khoá |
+| `rag/smalltalk.py` | Trả lời nhanh lời chào, cảm ơn, tạm biệt |
+| `rag/drive.py` | Tải hình từ thư mục Google Drive |
+| `eval/retrieval_eval.py` | Đánh giá truy hồi: Hit Rate@k và MRR@5 |
+| `scripts/export_dataset.py` | Xuất bộ dữ liệu nộp bài (JSONL + ảnh + vector database + thống kê) |
+
+## Dữ liệu
+
+`data/raw/Data_sheet.xlsx` có các trang `Lop 7` … `Lop 12`, tiêu đề ở dòng 1–2, dữ liệu từ dòng 3. Các cột dùng:
+`Môn`, `Chủ đề`, `Tên nguồn`, `Trang hoặc URL nguồn`, `Thư mục ảnh trên Drive` (tên tệp ảnh), `Câu hỏi`, `Giải thích`, `Tri thức gợi ý`, và 3 cặp `Câu hỏi (mức độ k)` / `Trả lời (mức độ k)`. Một ô mức độ có thể gồm nhiều câu đánh số `1. … 2. …`; số câu hỏi lệch số đáp án thì cả ô được giữ thành một cặp. Dòng thiếu tên ảnh hoặc phần giải thích bị bỏ qua (có cảnh báo).
+
+Đổi tệp dữ liệu bằng biến môi trường `RAG_XLSX`. Chỉ mục đã dựng sẵn nằm trong `data/index/`, nên chạy app không cần `data/raw/`.
+
+## Cài đặt và chạy
+
+Cần Python 3.10–3.12 (numpy 1.26 chưa hỗ trợ 3.13) và khoá OpenAI.
 
 ```bash
 pip install -r requirements.txt
 echo "OPENAI_API_KEY=sk-..." > .env
+streamlit run app.py                 # mở http://localhost:8501
 ```
 
-## Dùng
-
-Đặt file `Data_sheet_L7-12_QA.xlsx` vào `data/raw/`, hoặc trỏ biến `RAG_XLSX` tới file ở chỗ khác. Sheet trên Google Drive không có bốn cột hỏi đáp mới, nên app không tải sheet từ Drive nữa.
+Hỏi từ dòng lệnh:
 
 ```bash
-python -m rag.drive      # chỉ tải ảnh của các lớp đã cấu hình từ Drive vào data/raw/images (chạy lại an toàn)
-python -m rag.index      # dựng chỉ mục vào data/index (mô tả ảnh được cache, chạy lại an toàn)
-streamlit run app.py     # giao diện web
-
-python -m rag.pipeline --image data/raw/images/L12_0002.png --question "Vùng mã hoá của gene có vai trò gì?" --grade 12
-python -m rag.pipeline --image data/raw/images/L12_0002.png --question "..." --grade 12 --json
+python -m rag.pipeline --grade 12 --question "Chức năng của tRNA là gì?"
+python -m rag.pipeline --grade 12 --image data/raw/images/L12_0005_crop_02.png --question "tRNA dài bao nhiêu nucleotide?"
+python -m rag.pipeline --grade 10 --topic "Cấu trúc của tế bào" --question "Thành tế bào có chức năng gì?"
 ```
 
-Giao diện web có thanh chọn lớp (Lớp 7 … Lớp 12, mặc định lớp 12) phía trên khung chat. Lớp đang chọn áp dụng cho câu hỏi kế tiếp, và mọi bước xếp hạng (ảnh, câu hỏi, đoạn giải thích) chỉ xét các dòng của lớp đó. Thanh chọn liệt kê các lớp có trong chỉ mục. `--grade N` làm điều tương tự cho CLI; bỏ `--grade` thì tìm trong mọi lớp của chỉ mục.
+Dựng lại chỉ mục khi dữ liệu thay đổi:
 
-`RAG_GRADES` chọn các lớp để tải ảnh và dựng chỉ mục, mặc định `7,8,9,10,11,12`. Ví dụ `RAG_GRADES=12 python -m rag.drive && RAG_GRADES=12 python -m rag.index` chỉ xử lý lớp 12, `RAG_GRADES=7,8,12` xử lý ba lớp. Chỉ mục ghi lại các lớp đã dựng trong `data/index/meta.json`.
+```bash
+cp "Data_sheet.xlsx" data/raw/Data_sheet.xlsx
+python -m rag.drive        # tải hình còn thiếu từ Google Drive (không tải lại hình đã có)
+python -m rag.index        # mô tả ảnh mới, DINOv2, embedding → data/index/
+```
 
-## Dữ liệu
+`RAG_GRADES="7,8"` giới hạn các lớp khi tải hình và dựng chỉ mục.
 
-Mỗi sheet có tiêu đề ở dòng 1 và 2, dữ liệu từ dòng 3. App đọc các cột "Chủ đề", "Trang hoặc URL nguồn", "Thư mục ảnh trên Drive", "Câu hỏi", "Giải thích", "Tri thức gợi ý", "Câu hỏi ngắn", "Trả lời ngắn", "Câu hỏi mở rộng" và "Trả lời mở rộng". Thiếu một cột thì `python -m rag.index` dừng và báo tên cột thiếu.
+## Đánh giá
 
-- Dòng thiếu tên ảnh hoặc phần giải thích bị bỏ qua, kèm cảnh báo.
-- Câu hỏi ngắn và trả lời ngắn phải có đủ cả hai. Thiếu một trong hai thì app bỏ cả hai cho dòng đó, kèm cảnh báo.
-- Hai cột mở rộng là danh sách đánh số `1. …`, `2. …`. Một mục kéo dài tới số thứ tự kế tiếp, nên một mục được phép xuống dòng. Số câu hỏi và số câu trả lời phải bằng nhau. Lệch số thì app bỏ phần ôn tập của dòng đó, kèm cảnh báo.
+```bash
+python -m eval.retrieval_eval               # toàn bộ ~5.300 truy vấn, chỉ tốn tiền embedding (~0,02 USD)
+python -m eval.retrieval_eval --per-grade 50
+```
 
-Chỉ mục nhúng cột "Câu hỏi ngắn" để so với câu hỏi của học sinh. Cột "Câu hỏi" (câu hỏi dài trong SGK) vẫn được lưu nhưng không còn dùng để so.
+Mỗi câu hỏi SGK và câu hỏi ôn tập là một truy vấn; truy vấn trúng khi top-k đoạn (lọc theo lớp) có đoạn thuộc đúng dòng sinh ra câu hỏi. Kết quả trên chỉ mục hiện tại (5.289 truy vấn):
 
-## Ôn tập mở rộng
+| Tập | Số truy vấn | Hit@1 | Hit@3 | Hit@5 | MRR@5 |
+|---|---|---|---|---|---|
+| Tổng | 5.289 | 0,684 | 0,845 | 0,894 | 0,767 |
+| Câu hỏi SGK | 812 | 0,784 | 0,900 | 0,936 | 0,845 |
+| Câu hỏi ôn tập | 4.477 | 0,666 | 0,835 | 0,886 | 0,753 |
 
-Dưới câu trả lời có nút **📝 Ôn tập mở rộng** khi app nhận ra hình và dòng đó có câu hỏi mở rộng. Với kiểu **Trả lời ngắn có sẵn**, dòng ôn tập là dòng vừa khớp. Với hai kiểu còn lại, dòng ôn tập là dòng của đoạn giải thích xếp đầu, và ảnh của dòng đó phải nằm trong top-3 ảnh với điểm ảnh ≥ `preset_img_min`. Nút vẫn hiện khi câu trả lời là **Không có nguồn**, vì app đã nhận ra hình.
+Kết quả chi tiết theo lớp và mức độ được lưu ở `data/eval/retrieval_eval.json`.
 
-Bấm nút để mở các câu hỏi mở rộng, mỗi câu một ô trả lời. Bấm **✅ Chấm bài** để chấm. Mỗi câu được chấm hai cách:
+## Xuất bộ dữ liệu nộp bài
 
-1. GPT so bài làm với "Trả lời mở rộng" và cho `correct`, `partial` hoặc `incorrect` kèm nhận xét tối đa 25 từ. GPT chấp nhận diễn đạt khác, viết không dấu và lỗi chính tả nhỏ, và không tính ý nằm ngoài đáp án tham khảo.
-2. Kiểm tra từ khoá. Từ khoá là các từ của đáp án tham khảo, trừ từ chức năng (như "và", "của", "là") và trừ các từ đã có trong câu hỏi. So khớp bỏ qua dấu, nên bài làm gõ không dấu vẫn khớp.
+```bash
+python scripts/export_dataset.py --out dist/dataset
+```
 
-Kết quả cuối lấy theo bảng `COMBINE` trong `rag/review.py`. GPT chấm đúng nhưng tỉ lệ từ khoá khớp dưới `review_kw_min` thì kết quả là **Gần đúng**. Các trường hợp còn lại giữ nguyên kết quả của GPT. Câu bỏ trống là **Chưa đúng** và không gửi cho GPT. Sau khi chấm, mỗi câu hiện kết quả, số từ khoá khớp, tối đa 6 từ khoá còn thiếu, nhận xét của GPT và đáp án tham khảo.
+Tạo `theory/theory.jsonl`, `theory/chunks.jsonl`, `questions/questions.jsonl` (metadata: môn, bộ sách, lớp, chương, bài, trang, dạng câu hỏi, mức độ, đường dẫn ảnh tương đối), `images/L{lớp}/`, `vector_db/` và `stats/`.
 
-Mỗi lần bấm **Chấm bài** tốn một lần gọi GPT (không gửi ảnh), dù bài có bao nhiêu câu. Bài bỏ trống hết thì không gọi GPT.
+## Triển khai
+
+Streamlit Community Cloud: New app → chọn repo, nhánh `master`, tệp `app.py`. Secrets:
+
+```toml
+OPENAI_API_KEY = "sk-..."
+APP_PASSWORD = "mat-khau-ban-chon"   # tuỳ chọn
+```
+
+App tự cập nhật khi push lên `master`; mã ở đầu `app.py` nạp lại module `rag` và chỉ mục khi chúng đổi, nên không cần khởi động lại.
 
 ## Cấu hình
 
-Đổi model qua biến môi trường: `RAG_CAPTION_MODEL`, `RAG_ANSWER_MODEL`, `RAG_EMBED_MODEL` (và `RAG_CAPTION_EFFORT`, `RAG_ANSWER_EFFORT` nếu model mới không nhận `reasoning_effort` mặc định). `RAG_XLSX` trỏ tới file dữ liệu (mặc định `data/raw/Data_sheet_L7-12_QA.xlsx`). `RAG_GRADES` chọn các lớp để tải ảnh và dựng chỉ mục (xem mục Dùng). `APP_PASSWORD` bật mật khẩu cho giao diện web. Ngưỡng và trọng số nằm ở `rag/config.py`, gồm `preset_q_min`, `preset_img_min`, `review_kw_min`, `w_dino` và `w_caption`. `preset_q_min` là 0,85: đo trên 2.294 câu hỏi mở rộng (câu khác ý) và 60 câu diễn đạt lại câu hỏi SGK. Ở 0,825 đã có câu khác ý bị trả nhầm (ví dụ "Khuếch tán diễn ra trong môi trường nào?" khớp "Khuếch tán là gì?"); từ 0,85 chỉ còn câu thật sự cùng ý, và 50/60 câu diễn đạt lại vẫn được trả lời sẵn. `review_kw_min` là 0,40: trên 180 câu trả lời mẫu, câu trả lời đúng thật có tỉ lệ từ khoá khớp thấp nhất 0,50. `RAG_ANSWER_MODEL` vừa viết câu trả lời vừa chấm ôn tập, và phải hỗ trợ structured output (`response_format` kiểu `json_schema`). Đổi model mô tả hoặc embedding thì phải chạy lại `python -m rag.index`. Mỗi ảnh chưa có trong cache mô tả (`data/index/captions.json`) tốn một lần gọi model vision khi dựng chỉ mục, nên lần đầu dựng thêm một lớp là lần tốn tiền nhất.
+`rag/config.py`: `w_dino`, `w_caption` (trọng số điểm hình), `top_k_images`, `top_k_text_chunks` (3), `max_image_chunks`, `review_kw_min` (0,40). Biến môi trường: `RAG_XLSX`, `RAG_GRADES`, `RAG_CAPTION_MODEL`, `RAG_ANSWER_MODEL`, `RAG_EMBED_MODEL`, `RAG_CAPTION_EFFORT`, `RAG_ANSWER_EFFORT`, `APP_PASSWORD`. `RAG_ANSWER_MODEL` phải hỗ trợ structured output (`json_schema`).
 
-## Deploy lên Streamlit Community Cloud (miễn phí)
-
-App chạy chỉ cần `data/index/` (đã commit), không cần ảnh gốc.
-
-1. Đẩy code lên GitHub (repo private được):
-   ```bash
-   git init && git add -A && git commit -m "Sinh học 7-12 RAG"
-   gh repo create sinh-hoc-12-rag --private --source=. --push
-   ```
-2. Vào https://share.streamlit.io, đăng nhập bằng GitHub, bấm **Create app** rồi chọn **Deploy a public app from GitHub**.
-3. Chọn repo `sinh-hoc-12-rag`, nhánh `master`, file `app.py`. Mở **Advanced settings**, chọn Python **3.12**, và dán vào ô Secrets:
-   ```toml
-   OPENAI_API_KEY = "sk-..."
-   APP_PASSWORD = "mat-khau-ban-chon"
-   ```
-4. Bấm **Deploy**. Lần đầu mất vài phút để cài thư viện. Sau đó bạn có link dạng `https://<ten-app>.streamlit.app`.
-
-`APP_PASSWORD` chặn người lạ dùng hết tiền API. Bỏ dòng này nếu muốn ai cũng dùng được. Nên đặt thêm giới hạn chi tiêu theo tháng trong trang quản lý OpenAI.
-
-Cập nhật dữ liệu: chép file xlsx mới vào `data/raw/`, chạy `python -m rag.drive && python -m rag.index`, rồi `git add data/index && git commit -m "cập nhật index" && git push`. Streamlit Cloud tự deploy lại.
-
-## So ảnh
-
-Điểm ảnh = 0.5 × cosine DINOv2 (chạy cục bộ) + 0.5 × cosine embedding của mô tả ảnh do GPT viết. Chỉ xét ảnh của lớp đã chọn. Lấy top-3 ảnh làm vùng ứng viên, vì khi chọn sai thì thường là crop "anh em" của cùng một hình gốc.
-
-## Đánh giá (gọi API thật)
-
-```bash
-python -m eval.gen_cases data/raw/Data_sheet_L7-12_QA.xlsx data/raw/images data/eval .env   # sinh lại bộ ca (không bắt buộc)
-python -m eval.run_eval --answers 4
-```
-
-Bộ ca chỉ gồm ca của lớp 12 (mã mục dạng `L12-r0168`), và `eval.run_eval` truy xuất với `grade=12`. Bộ ca gồm 105 ca, ảnh được làm giống ảnh chụp điện thoại: 10 câu hỏi gốc, 40 câu diễn đạt lại, 40 câu hỏi chi tiết chỉ có trong phần giải thích, và 15 ca ghép ảnh A với câu hỏi của ảnh B. Script quét các ngưỡng để chọn `preset_q_min` và `preset_img_margin`. Lỗi cần tránh nhất là trả lời sẵn sai dòng. Bộ ca trong `data/eval` và `eval.gen_cases` đều dùng cột "Câu hỏi" (câu hỏi SGK), cùng cột mà app so khớp.
+Chi phí tham khảo với GPT-5.4-mini: câu hỏi kèm hình khoảng 0,004 USD, câu hỏi không hình khoảng 0,002 USD, mỗi lần chấm bài ôn tập khoảng 0,002 USD; dựng lại chỉ mục khoảng 0,05 USD khi mô tả ảnh đã có trong cache. Nhạc nền Giáng sinh (`assets/jingle_bells.mp3`) được tổng hợp bằng `assets/make_jingle_bells.py` từ giai điệu thuộc phạm vi công cộng.

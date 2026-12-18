@@ -44,13 +44,9 @@ class Settings:
 
     w_dino: float = 0.5
     w_caption: float = 0.5
-    chunk_img_weight: float = 0.25
     top_k_images: int = 3
-    top_k_questions: int = 3
-    top_k_chunks: int = 6
-    preset_q_min: float = 0.85
-    preset_img_min: float = 0.70
-    preset_img_margin: float = 0.05
+    top_k_text_chunks: int = 3
+    max_image_chunks: int = 8
     review_kw_min: float = 0.40
 
     @property
@@ -59,7 +55,7 @@ class Settings:
 
     @property
     def xlsx_path(self) -> Path:
-        return Path(os.getenv("RAG_XLSX") or self.raw_dir / "Data_sheet_L7-12_QA.xlsx")
+        return Path(os.getenv("RAG_XLSX") or self.raw_dir / "Data_sheet.xlsx")
 
     @property
     def images_dir(self) -> Path:

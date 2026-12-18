@@ -38,7 +38,7 @@ drop_stale_rag_modules()
 
 from rag.config import ROOT  # noqa: E402
 from rag.index import BUILD_HINT, IndexNotBuilt, IndexStale  # noqa: E402
-from rag.pipeline import Answer, AnswerKind, RagPipeline  # noqa: E402
+from rag.pipeline import Answer, AnswerKind, Mode, RagPipeline  # noqa: E402
 from rag.review import GradedAnswer, Verdict  # noqa: E402
 from rag.sheet import Item  # noqa: E402
 
@@ -204,8 +204,7 @@ WELCOME = (
 NEED_GRADE = "Em chọn **lớp** ở thanh phía trên trước nhé, mình cần biết lớp để tìm đúng bài."
 GOT_IMAGE = "Đã nhận hình 👍 Em muốn hỏi gì về hình này?"
 ANSWER_BADGES = {
-    AnswerKind.PRESET: ("fast", "⚡ Trả lời ngắn có sẵn"),
-    AnswerKind.GENERATED: ("deep", "📖 Tóm tắt từ phần giải thích"),
+    AnswerKind.GENERATED: ("deep", "📖 Trả lời từ giải thích và tri thức gợi ý"),
     AnswerKind.NO_SOURCE: ("none", "🚫 Không có nguồn"),
     AnswerKind.CHITCHAT: ("chat", "💬 Trò chuyện"),
 }
@@ -215,6 +214,7 @@ VERDICT_BADGES = {
     Verdict.INCORRECT: ":red-badge[Chưa đúng]",
 }
 MISSING_KEYWORDS_SHOWN = 6
+LEVEL_NAMES = {1: "Nhận biết", 2: "Thông hiểu", 3: "Vận dụng"}
 
 
 # Streamlit re-executes this script on every interaction, redefining these classes; turns kept in
@@ -324,10 +324,10 @@ def render_answer(answer: Answer, items: dict) -> None:
     st.markdown(f'<span class="badge {css}">{label}</span>', unsafe_allow_html=True)
     # == not `is`: Streamlit purges project modules when any file changes, while the cached pipeline
     # keeps returning members of the old AnswerKind class.
-    if answer.kind == AnswerKind.PRESET:
-        st.caption(f"Khớp câu hỏi SGK: {answer.matched_item.question}")
-    elif answer.kind == AnswerKind.GENERATED and not answer.retrieval.image_hits:
-        st.caption("Không kèm hình: mình tìm theo nội dung câu hỏi trong lớp đã chọn.")
+    if answer.kind == AnswerKind.GENERATED and answer.retrieval.mode == Mode.IMAGE:
+        st.caption("Có hình: mình chỉ dùng phần giải thích và tri thức gợi ý của hình khớp nhất trong SGK.")
+    elif answer.kind == AnswerKind.GENERATED:
+        st.caption("Không kèm hình: mình dùng 3 đoạn kiến thức gần nhất trong lớp đã chọn.")
     st.markdown(clean_answer(answer.text).replace("\n", "  \n"))
     if answer.kind == AnswerKind.CHITCHAT:
         return
@@ -339,7 +339,9 @@ def render_answer(answer: Answer, items: dict) -> None:
                 if hit.item_id in seen:
                     continue
                 seen.add(hit.item_id)
-                st.markdown(f"**{items[hit.item_id].topic}**")
+                item = items[hit.item_id]
+                st.markdown(f"**Chủ đề: {item.topic}**")
+                st.caption(f"{item.source} · Lớp {item.grade} · Môn {item.subject} · Trang {item.page}")
                 st.caption(hit.text)
     st.caption(f"⏱ {answer.timings['total']:.1f} giây")
 
@@ -366,6 +368,8 @@ def render_review(pipeline: RagPipeline, item: Item, key: str) -> None:
         with st.form(f"review-form-{key}", border=False):
             answers = []
             for i, pair in enumerate(item.review):
+                if i == 0 or item.review[i - 1].level != pair.level:
+                    st.markdown(f"##### Mức độ {pair.level} · {LEVEL_NAMES.get(pair.level, '')}")
                 st.markdown(f"**Câu {i + 1}.** {pair.question}")
                 answers.append(
                     st.text_area(
@@ -459,6 +463,13 @@ def main() -> None:
         st.stop()
 
     grade = grade_picker(pipeline.grades)
+    version = pipeline_version()
+    if st.session_state.get("history_version") != version:
+        # Answers saved by an older deploy have an older shape; a tab left open across a push starts a fresh chat.
+        st.session_state.history = []
+        st.session_state.review_open = set()
+        st.session_state.review_graded = {}
+        st.session_state.history_version = version
     history: list[UserTurn | BotTurn] = st.session_state.setdefault("history", [])
     st.session_state.setdefault("review_open", set())
     st.session_state.setdefault("review_graded", {})

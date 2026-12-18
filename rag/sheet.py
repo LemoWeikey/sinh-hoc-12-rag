@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import collections
+import dataclasses
 import re
 import sys
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
@@ -13,33 +16,26 @@ MAX_LINE_CHARS = 900
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 NUMBERED_MARKER = re.compile(r"^\s*\d+[.)]\s+", re.M)
 
+COL_SUBJECT = "Môn"
 COL_TOPIC = "Chủ đề"
+COL_SOURCE = "Tên nguồn"
 COL_PAGE = "Trang hoặc URL nguồn"
 COL_IMAGE = "Thư mục ảnh trên Drive"
 COL_QUESTION = "Câu hỏi"
 COL_EXPLANATION = "Giải thích"
 COL_HINT = "Tri thức gợi ý"
-COL_SHORT_QUESTION = "Câu hỏi ngắn"
-COL_SHORT_ANSWER = "Trả lời ngắn"
-COL_REVIEW_QUESTIONS = "Câu hỏi mở rộng"
-COL_REVIEW_ANSWERS = "Trả lời mở rộng"
+LEVELS = (1, 2, 3)
+LEVEL_COLUMNS = {level: (f"Câu hỏi (mức độ {level})", f"Trả lời (mức độ {level})") for level in LEVELS}
 REQUIRED_COLUMNS = (
-    COL_TOPIC,
-    COL_PAGE,
-    COL_IMAGE,
-    COL_QUESTION,
-    COL_EXPLANATION,
-    COL_HINT,
-    COL_SHORT_QUESTION,
-    COL_SHORT_ANSWER,
-    COL_REVIEW_QUESTIONS,
-    COL_REVIEW_ANSWERS,
+    COL_SUBJECT, COL_TOPIC, COL_SOURCE, COL_PAGE, COL_IMAGE, COL_QUESTION, COL_EXPLANATION, COL_HINT,
+    *(column for pair in LEVEL_COLUMNS.values() for column in pair),
 )
 FIRST_DATA_ROW = 3
 
 
 @dataclass(frozen=True)
 class ReviewPair:
+    level: int
     question: str
     answer: str
 
@@ -48,14 +44,14 @@ class ReviewPair:
 class Item:
     id: str
     grade: int
+    subject: str
+    source: str
     image: str
     topic: str
     page: str
     question: str | None
     explanation: str
     hint: str | None
-    short_question: str | None
-    short_answer: str | None
     review: tuple[ReviewPair, ...]
 
     @classmethod
@@ -74,7 +70,7 @@ class Chunk:
 def _text(value: object) -> str | None:
     if value is None:
         return None
-    text = str(value).strip()
+    text = unicodedata.normalize("NFC", str(value)).strip()
     return text or None
 
 
@@ -84,11 +80,20 @@ def _page(value: object) -> str:
     return _text(value) or ""
 
 
-def _numbered(value: object) -> list[str]:
-    text = _text(value)
+def _numbered(text: str | None) -> list[str]:
     if text is None:
         return []
     return [part.strip() for part in NUMBERED_MARKER.split(text) if part.strip()]
+
+
+def _level_pairs(level: int, question: str | None, answer: str | None) -> list[ReviewPair]:
+    if question is None or answer is None:
+        return []
+    questions, answers = _numbered(question), _numbered(answer)
+    if len(questions) == len(answers):
+        return [ReviewPair(level, q, a) for q, a in zip(questions, answers)]
+    # Numbering that does not line up (e.g. 2 questions, 3 answer lines) keeps the cell whole rather than mis-pairing.
+    return [ReviewPair(level, question, answer)]
 
 
 def _header_columns(ws) -> dict[str, int]:
@@ -122,33 +127,31 @@ def _sheet_items(ws, grade: int) -> list[Item]:
         if image is None or explanation is None:
             print(f"Bỏ qua {ws.title} dòng {excel_row}: thiếu tên ảnh hoặc phần giải thích (đang nhập dở?).", file=sys.stderr)
             continue
-        short_question, short_answer = _text(get(COL_SHORT_QUESTION)), _text(get(COL_SHORT_ANSWER))
-        if (short_question is None) != (short_answer is None):
-            print(f"Bỏ câu hỏi ngắn ở {ws.title} dòng {excel_row}: thiếu câu hỏi ngắn hoặc trả lời ngắn.", file=sys.stderr)
-            short_question = short_answer = None
-        review_questions, review_answers = _numbered(get(COL_REVIEW_QUESTIONS)), _numbered(get(COL_REVIEW_ANSWERS))
-        if len(review_questions) != len(review_answers):
-            print(
-                f"Bỏ ôn tập mở rộng ở {ws.title} dòng {excel_row}: "
-                f"{len(review_questions)} câu hỏi nhưng {len(review_answers)} câu trả lời.",
-                file=sys.stderr,
-            )
-            review_questions = review_answers = []
+        review = tuple(
+            pair
+            for level, (q_col, a_col) in LEVEL_COLUMNS.items()
+            for pair in _level_pairs(level, _text(get(q_col)), _text(get(a_col)))
+        )
         items.append(
             Item(
                 id=f"L{grade}-r{excel_row:04d}",
                 grade=grade,
+                subject=_text(get(COL_SUBJECT)) or "Sinh học",
+                source=_text(get(COL_SOURCE)) or "",
                 image=image,
                 topic=_text(get(COL_TOPIC)) or "",
                 page=_page(get(COL_PAGE)),
                 question=_text(get(COL_QUESTION)),
                 explanation=explanation,
                 hint=_text(get(COL_HINT)),
-                short_question=short_question,
-                short_answer=short_answer,
-                review=tuple(ReviewPair(q, a) for q, a in zip(review_questions, review_answers)),
+                review=review,
             )
         )
+    known = collections.Counter(item.source for item in items if item.source)
+    if known and any(not item.source for item in items):
+        # Every row of a sheet comes from one textbook, so a blank "Tên nguồn" takes the sheet's book.
+        book = known.most_common(1)[0][0]
+        items = [item if item.source else dataclasses.replace(item, source=book) for item in items]
     return items
 
 
