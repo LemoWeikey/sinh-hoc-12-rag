@@ -5,7 +5,7 @@ import html
 import random
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
@@ -187,14 +187,13 @@ header[data-testid="stHeader"] { background: transparent; }
 
 WELCOME = (
     f"**Chào em 👋{' Giáng sinh an lành 🎄' if FESTIVE else ''} Mình là trợ lý Sinh học lớp 7–12.**\n\n"
-    "1. Chọn **lớp** em đang hỏi ở thanh phía trên.\n"
+    "1. Chọn **lớp** em đang hỏi ở thanh phía trên. Mỗi lớp có cửa sổ hỏi đáp riêng, quay lại lớp cũ vẫn còn cuộc trò chuyện.\n"
     "2. Bấm **📎** trong ô chat bên dưới để gửi một hình trong SGK (chụp thẳng, rõ chữ). Không có hình thì gõ câu hỏi luôn cũng được.\n"
     "3. Gõ câu hỏi về hình đó rồi nhấn **Enter**.\n\n"
     "Mình sẽ tìm đúng hình trong SGK của lớp đã chọn và trả lời dựa trên phần giải thích của bài. "
-    "Hỏi tiếp về cùng hình thì không cần gửi lại hình. Đổi lớp thì áp dụng từ câu hỏi kế tiếp. "
+    "Hỏi tiếp về cùng hình thì không cần gửi lại hình. "
     "Dưới câu trả lời, bấm **📝 Câu hỏi ôn tập** để làm thêm vài câu hỏi và được chấm ngay."
 )
-NEED_GRADE = "Em chọn **lớp** ở thanh phía trên trước nhé, mình cần biết lớp để tìm đúng bài."
 GOT_IMAGE = "Đã nhận hình 👍 Em muốn hỏi gì về hình này?"
 ANSWER_BADGES = {
     AnswerKind.GENERATED: ("deep", "📖 Trả lời từ giải thích và tri thức gợi ý"),
@@ -207,6 +206,7 @@ VERDICT_BADGES = {
     Verdict.INCORRECT: ":red-badge[Chưa đúng]",
 }
 MISSING_KEYWORDS_SHOWN = 6
+REVIEW_ANSWER = "review-answer-"
 LEVEL_NAMES = {1: "Nhận biết", 2: "Thông hiểu", 3: "Vận dụng"}
 
 
@@ -227,6 +227,14 @@ class BotTurn:
     note: str | None = None
     error: str | None = None
     role: str = "assistant"
+
+
+@dataclass
+class Chat:
+    turns: list[UserTurn | BotTurn] = field(default_factory=list)
+    image: tuple[bytes, str] | None = None
+    review_open: set[str] = field(default_factory=set)
+    review_graded: dict[str, list[GradedAnswer]] = field(default_factory=dict)
 
 
 def pipeline_version() -> str:
@@ -283,12 +291,21 @@ def music_bar() -> None:
             st.audio(music_bytes(), format="audio/mpeg", loop=True, autoplay=True)
 
 
-def grade_picker(grades: tuple[int, ...]) -> int | None:
+def keep_a_grade() -> None:
+    # Clicking the active grade deselects it, which would hide that grade's chat; keep it selected instead.
+    if st.session_state.grade is None:
+        st.session_state.grade = st.session_state.last_grade
+    st.session_state.last_grade = st.session_state.grade
+
+
+def grade_picker(grades: tuple[int, ...]) -> int:
     default = DEFAULT_GRADE if DEFAULT_GRADE in grades else grades[-1]
+    st.session_state.setdefault("grade", default)
+    st.session_state.setdefault("last_grade", st.session_state.grade)
     with st.container(key="grade-bar", horizontal=True, vertical_alignment="center"):
         st.markdown("📚 Chọn lớp")
         return st.segmented_control(
-            "Lớp", grades, default=default, format_func=lambda g: f"Lớp {g}", key="grade", label_visibility="collapsed"
+            "Lớp", grades, format_func=lambda g: f"Lớp {g}", key="grade", on_change=keep_a_grade, label_visibility="collapsed"
         )
 
 
@@ -325,8 +342,21 @@ def render_answer(answer: Answer, items: dict) -> None:
     st.caption(f"⏱ {answer.timings['total']:.1f} giây")
 
 
-def toggle_review(key: str) -> None:
-    st.session_state.review_open ^= {key}
+def keep_review_answers() -> None:
+    # Streamlit drops a widget's state on any run that does not draw it, so a graded answer in grade 12
+    # would come back blank after a look at grade 11; writing it back turns it into plain session state.
+    for key in [k for k in st.session_state if str(k).startswith(REVIEW_ANSWER)]:
+        st.session_state[key] = st.session_state[key]
+
+
+def new_chat(chats: dict[int, Chat], grade: int) -> None:
+    chats[grade] = Chat()
+    for key in [k for k in st.session_state if str(k).startswith(f"{REVIEW_ANSWER}{grade}-")]:
+        del st.session_state[key]
+
+
+def toggle_review(chat: Chat, key: str) -> None:
+    chat.review_open ^= {key}
 
 
 def render_graded(result: GradedAnswer) -> None:
@@ -340,8 +370,8 @@ def render_graded(result: GradedAnswer) -> None:
     st.markdown(f"**Đáp án tham khảo:** {result.pair.answer}")
 
 
-def render_review(pipeline: RagPipeline, item: Item, key: str) -> None:
-    graded = st.session_state.review_graded.get(key)
+def render_review(pipeline: RagPipeline, item: Item, chat: Chat, key: str) -> None:
+    graded = chat.review_graded.get(key)
     with st.container(key=f"review-panel-{key}"):
         st.markdown(f"**📝 Câu hỏi ôn tập** · {len(item.review)} câu")
         with st.form(f"review-form-{key}", border=False):
@@ -352,7 +382,7 @@ def render_review(pipeline: RagPipeline, item: Item, key: str) -> None:
                 st.markdown(f"**Câu {i + 1}.** {pair.question}")
                 answers.append(
                     st.text_area(
-                        f"Câu {i + 1}", key=f"review-answer-{key}-{i}", placeholder="Em trả lời ở đây…", label_visibility="collapsed"
+                        f"Câu {i + 1}", key=f"{REVIEW_ANSWER}{key}-{i}", placeholder="Em trả lời ở đây…", label_visibility="collapsed"
                     )
                 )
                 if graded:
@@ -363,7 +393,7 @@ def render_review(pipeline: RagPipeline, item: Item, key: str) -> None:
         return
     try:
         with st.spinner("Đang chấm bài..."):
-            st.session_state.review_graded[key] = pipeline.grade_review(item, answers)
+            chat.review_graded[key] = pipeline.grade_review(item, answers)
     except Exception as exc:
         st.error(f"Không chấm được: {type(exc).__name__}: {exc}")
         return
@@ -379,9 +409,9 @@ def attachment_line(turn: UserTurn) -> str:
     return " · ".join(parts)
 
 
-def render_turn(index: int, turn: UserTurn | BotTurn, pipeline: RagPipeline) -> None:
+def render_turn(key: str, turn: UserTurn | BotTurn, pipeline: RagPipeline, chat: Chat) -> None:
     if turn.role == "user":
-        with st.container(key=f"user-{index}"), st.chat_message("user", avatar=USER_AVATAR):
+        with st.container(key=f"user-{key}"), st.chat_message("user", avatar=USER_AVATAR):
             if turn.image:
                 st.image(turn.image, width=230)
             line = attachment_line(turn)
@@ -390,36 +420,51 @@ def render_turn(index: int, turn: UserTurn | BotTurn, pipeline: RagPipeline) -> 
             if turn.text:
                 st.markdown(turn.text)
         return
-    with st.container(key=f"bot-{index}"), st.chat_message("assistant", avatar=BOT_AVATAR):
-        render_bot_body(turn, pipeline, str(index))
+    with st.container(key=f"bot-{key}"), st.chat_message("assistant", avatar=BOT_AVATAR):
+        render_bot_body(turn, pipeline, chat, key)
 
 
-def render_bot_body(turn: BotTurn, pipeline: RagPipeline, key: str) -> None:
+def render_bot_body(turn: BotTurn, pipeline: RagPipeline, chat: Chat, key: str) -> None:
     if turn.answer:
         render_answer(turn.answer, pipeline.items)
         item = turn.answer.review_item
         if item:
-            st.button("📝 Câu hỏi ôn tập", key=f"review-toggle-{key}", on_click=toggle_review, args=(key,))
-            if key in st.session_state.review_open:
-                render_review(pipeline, item, key)
+            st.button("📝 Câu hỏi ôn tập", key=f"review-toggle-{key}", on_click=toggle_review, args=(chat, key))
+            if key in chat.review_open:
+                render_review(pipeline, item, chat, key)
     elif turn.error:
         st.error(turn.error)
     else:
         st.markdown(turn.note)
 
 
-def respond(pipeline: RagPipeline, text: str, image: tuple[bytes, str] | None, grade: int | None) -> BotTurn:
-    if grade is None:
-        return BotTurn(note=NEED_GRADE)
+def respond(pipeline: RagPipeline, chat: Chat, text: str, grade: int) -> BotTurn:
     if not text:
         return BotTurn(note=GOT_IMAGE)
     try:
-        return BotTurn(answer=pipeline.answer(image[0] if image else None, text, grade))
+        return BotTurn(answer=pipeline.answer(chat.image[0] if chat.image else None, text, grade))
     except UnidentifiedImageError:
-        st.session_state.pop("image", None)
+        chat.image = None
         return BotTurn(error="Không đọc được hình này. Em gửi lại tệp png, jpg hoặc webp khác nhé.")
     except Exception as exc:
         return BotTurn(error=f"Không xử lý được yêu cầu: {type(exc).__name__}: {exc}")
+
+
+def handle_prompt(pipeline: RagPipeline, chat: Chat, grade: int, prompt) -> None:
+    text = (prompt.text or "").strip()
+    upload = prompt.files[0] if prompt.files else None
+    if upload is not None:
+        chat.image = (upload.getvalue(), upload.name)
+    user = UserTurn(text, upload.getvalue() if upload else None, chat.image[1] if chat.image else None, grade)
+    chat.turns.append(user)
+    render_turn(f"{grade}-{len(chat.turns) - 1}", user, pipeline, chat)
+
+    key = f"{grade}-{len(chat.turns)}"
+    with st.container(key=f"bot-{key}"), st.chat_message("assistant", avatar=BOT_AVATAR):
+        with st.spinner("Đang tìm hình khớp và đọc phần giải thích..."):
+            bot = respond(pipeline, chat, text, grade)
+        render_bot_body(bot, pipeline, chat, key)
+    chat.turns.append(bot)
 
 
 def main() -> None:
@@ -443,47 +488,30 @@ def main() -> None:
     version = pipeline_version()
     if st.session_state.get("history_version") != version:
         # Answers saved by an older deploy have an older shape; a tab left open across a push starts a fresh chat.
-        st.session_state.history = []
-        st.session_state.review_open = set()
-        st.session_state.review_graded = {}
+        st.session_state.chats = {}
         st.session_state.history_version = version
-    history: list[UserTurn | BotTurn] = st.session_state.setdefault("history", [])
-    st.session_state.setdefault("review_open", set())
-    st.session_state.setdefault("review_graded", {})
-    if history:
-        with st.container(key="toolbar", horizontal=True, horizontal_alignment="distribute"):
-            current = st.session_state.get("image")
-            st.caption(f"📎 Đang hỏi về hình: {current[1]}" if current else "")
-            if st.button("🔄 Cuộc trò chuyện mới", type="tertiary"):
-                st.session_state.history = []
-                st.session_state.pop("image", None)
-                st.session_state.review_open = set()
-                st.session_state.review_graded = {}
-                st.rerun()
+    chats: dict[int, Chat] = st.session_state.setdefault("chats", {})
+    chat = chats.setdefault(grade, Chat())
+    keep_review_answers()
+    # Filled after the new message is handled, so the first answer and a new picture show up at once.
+    toolbar = st.container(key="toolbar", horizontal=True, horizontal_alignment="distribute")
 
     with st.container(key="bot-welcome"), st.chat_message("assistant", avatar=BOT_AVATAR):
         st.markdown(WELCOME)
-    for index, turn in enumerate(history):
-        render_turn(index, turn, pipeline)
+    # Every key carries the grade: Streamlit keeps a widget's state by key, so grade 8's review boxes
+    # would otherwise show what was typed into grade 7's.
+    for index, turn in enumerate(chat.turns):
+        render_turn(f"{grade}-{index}", turn, pipeline, chat)
 
-    prompt = st.chat_input("Hỏi bài Sinh học… (bấm 📎 để gửi hình SGK)", accept_file=True, file_type=IMAGE_TYPES)
-    if not prompt:
-        return
-    text = (prompt.text or "").strip()
-    upload = prompt.files[0] if prompt.files else None
-    if upload is not None:
-        st.session_state.image = (upload.getvalue(), upload.name)
-    current = st.session_state.get("image")
-    user = UserTurn(text, upload.getvalue() if upload else None, current[1] if current else None, grade)
-    history.append(user)
-    render_turn(len(history) - 1, user, pipeline)
-
-    index = len(history)
-    with st.container(key=f"bot-{index}"), st.chat_message("assistant", avatar=BOT_AVATAR):
-        with st.spinner("Đang tìm hình khớp và đọc phần giải thích..."):
-            bot = respond(pipeline, text, current, grade)
-        render_bot_body(bot, pipeline, str(index))
-    history.append(bot)
+    prompt = st.chat_input(
+        f"Hỏi bài Sinh học lớp {grade}… (bấm 📎 để gửi hình SGK)", key=f"chat-{grade}", accept_file=True, file_type=IMAGE_TYPES
+    )
+    if prompt:
+        handle_prompt(pipeline, chat, grade, prompt)
+    if chat.turns:
+        with toolbar:
+            st.caption(f"📎 Đang hỏi về hình: {chat.image[1]}" if chat.image else "")
+            st.button("🔄 Cuộc trò chuyện mới", type="tertiary", on_click=new_chat, args=(chats, grade))
 
 
 if __name__ == "__main__":
